@@ -142,12 +142,13 @@ fn run() -> (usize, String) {
             serde_json::from_slice::<Snapshot>(&encoded).ok().as_ref() == Some(&s),
         );
     }
+    let (e_pass, e_warn, e_fail, emp_log) = empirical::builtin_summary_lines();
     let d = golden_ray();
     let (k, g) = stability(d);
     (
         failed,
         format!(
-            "합성 시험 {count}건 · 실패 {failed}건\n실선 참고 · Golden Ray 배수량 보정 모델 (합격 집계 제외)\nGM {:.2} m / 기존 비교값 1.81 m · GZ 30° {:.2} m / 비교값 -0.03 m\n{k_note}\n{log}",
+            "합성 시험 {count}건 · 실패 {failed}건\n실증 선박 7척 × 6모듈 테스트 · 통과 {e_pass}건 · 주의 {e_warn}건 · 실패(모델 한계) {e_fail}건\n{emp_log}실선 참고 · Golden Ray 배수량 보정 모델 (합격 집계 제외)\nGM {:.2} m / 기존 비교값 1.81 m · GZ 30° {:.2} m / 비교값 -0.03 m\n{k_note}\n{log}",
             k - 18.2,
             g[6] - 9.1,
             k_note = "실선 복원성 불일치 · 상세 근거는 복원성 화면의 실선 비교 참조"
@@ -171,9 +172,12 @@ impl Studio {
                 }
             });
         }
-        ui.horizontal(|ui| {
-            if ui.button("전체 통합 시험 실행").clicked() {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("전체 통합 시험 실행 (합성 + 실증 7척)").clicked() {
                 self.manager.report = run().1;
+            }
+            if ui.button("실증 선박 · 모듈 테스트 열기").clicked() {
+                self.manager.tab = 5;
             }
             if !self.manager.report.is_empty() && ui.button("결과 복사").clicked() {
                 ui.ctx().copy_text(self.manager.report.clone());

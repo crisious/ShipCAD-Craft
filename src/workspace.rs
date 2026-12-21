@@ -520,6 +520,64 @@ impl Studio {
                     if let Some(i) = picked {
                         self.apply_preset(i);
                     }
+                    ui.add_space(5.);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("  실증 선박  /  EMPIRICAL")
+                                .size(11.)
+                                .strong()
+                                .color(MUTED),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("DB·검증").clicked() {
+                                self.view = 10;
+                                self.manager.tab = 5;
+                            }
+                        });
+                    });
+                    ui.add_space(3.);
+                    self.empirical.ensure_custom_loaded();
+                    let mut emp_picked = None;
+                    let emp_label = self
+                        .empirical
+                        .active_id
+                        .as_ref()
+                        .and_then(|id| self.empirical.ships.iter().find(|s| &s.id == id))
+                        .map(|s| s.code.clone())
+                        .unwrap_or_else(|| {
+                            format!("실증 선박 선택 ({}척)", self.empirical.ships.len())
+                        });
+                    ComboBox::from_id_salt("empirical_ship_picker")
+                        .width(ui.available_width())
+                        .selected_text(emp_label)
+                        .show_ui(ui, |ui| {
+                            for (i, s) in self.empirical.ships.iter().enumerate() {
+                                let selected =
+                                    self.empirical.active_id.as_deref() == Some(s.id.as_str());
+                                if ui
+                                    .selectable_label(
+                                        selected,
+                                        format!("{}  ({})", s.code, s.ship_type),
+                                    )
+                                    .on_hover_text(format!(
+                                        "{}\n{}\nL {:.1} × B {:.1} × D {:.1} m · T {:.1} m · Δ {:.0} t",
+                                        s.name,
+                                        s.organization,
+                                        s.lpp_m,
+                                        s.beam_m,
+                                        s.depth_m,
+                                        s.draft_m,
+                                        s.displacement_t
+                                    ))
+                                    .clicked()
+                                {
+                                    emp_picked = Some(i);
+                                }
+                            }
+                        });
+                    if let Some(i) = emp_picked {
+                        self.apply_empirical(i);
+                    }
                     ui.add_space(7.);
                     ui.label(
                         RichText::new("  주요 치수  /  DIMENSIONS")

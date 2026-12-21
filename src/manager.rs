@@ -1,7 +1,7 @@
 mod trials;
 use super::*;
 use electric::Rows;
-type Snapshot = (
+pub type Snapshot = (
     D,
     [usize; 2],
     [f32; 16],
@@ -17,7 +17,7 @@ type Advice = (String, String, bool, bool);
 pub struct Manager {
     history: Vec<Entry>,
     loaded: bool,
-    tab: usize,
+    pub tab: usize,
     report: String,
     filter: usize,
     query: String,
@@ -31,7 +31,7 @@ impl Manager {
         self.history.len()
     }
 }
-fn valid(s: &Snapshot) -> bool {
+pub fn valid(s: &Snapshot) -> bool {
     s.0.iter()
         .enumerate()
         .all(|(i, v)| (MIN[i]..=MAX[i]).contains(v))
@@ -161,7 +161,14 @@ impl Studio {
         ui.horizontal_wrapped(|ui| {
             ui.heading(format!("  {APP_NAME}   /   설계 데이터 관리"));
             ui.separator();
-            for (i, t) in ["통합 목록", "버전 이력", "AI 자동 관리", "통합 시험", "자재·조달 (ERM)"]
+            for (i, t) in [
+                "통합 목록",
+                "버전 이력",
+                "AI 자동 관리",
+                "통합 시험",
+                "자재·조달 (ERM)",
+                "실증 선박 · 모듈 테스트",
+            ]
                 .iter()
                 .enumerate()
             {
@@ -225,6 +232,9 @@ impl Studio {
         });
         ui.separator();
         match self.manager.tab {
+            5 => {
+                self.empirical_ui(ui);
+            }
             4 => {
                 let n = s.0[5] as usize;
                 let hull_steel: f32 = (0..n).map(|k| block_steel_weight(s.0, s.1[0], k)).sum();

@@ -4,7 +4,7 @@ use std::path::Path;
 pub(super) type Rows = Vec<(String, f32, f32, usize, usize)>;
 const IO: [&str; 4] = ["DI", "DO", "AI", "AO"];
 // 3-phase 440V 60Hz marine motor circuit sizing: returns (current A, cable mm2, voltage drop %, breaker A)
-fn circuit_calc(kw: f32, length_m: f32) -> (f32, f32, f32, u32) {
+pub(super) fn circuit_calc(kw: f32, length_m: f32) -> (f32, f32, f32, u32) {
     let current = (kw * 1000.) / (3f32.sqrt() * 440. * 0.85 * 0.90);
     let sizes = [
         (1.5, 16.),

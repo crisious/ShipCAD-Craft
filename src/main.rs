@@ -1,5 +1,6 @@
 mod beam;
 mod electric;
+mod empirical;
 mod manager;
 mod outfit;
 mod review;
@@ -113,6 +114,7 @@ fn mass(d: D) -> f32 {
 struct Studio {
     workspace: workspace::Workspace,
     manager: manager::Manager,
+    empirical: empirical::EmpiricalState,
     review: bool,
     reply: String,
     fit: outfit::Fit,
@@ -226,6 +228,7 @@ impl Studio {
         Studio {
             workspace: workspace::Workspace::new(ctx),
             manager: Default::default(),
+            empirical: Default::default(),
             review: false,
             reply: review::ANSWER.into(),
             fit: Default::default(),
@@ -292,6 +295,7 @@ impl Studio {
         self.plans.clear();
         self.proposal = None;
         self.preset = Some(index);
+        self.empirical.active_id = None;
         self.msg = format!("{} 프리셋 적용", p.name);
         if self.view == 4 {
             self.search();
@@ -344,6 +348,17 @@ impl Studio {
         self.msg = "AI 전 공정 일괄 자동 설계 완료".into();
     }
     fn vessel_label(&self) -> String {
+        if let Some(id) = &self.empirical.active_id {
+            if let Some(ship) = self.empirical.ships.iter().find(|s| &s.id == id) {
+                let (fitted, _) = empirical::fit_hull(ship);
+                let same = (0..4).all(|k| (self.d[k] - fitted[k]).abs() < 0.05);
+                return if same {
+                    ship.code.clone()
+                } else {
+                    format!("{} (수정)", ship.code)
+                };
+            }
+        }
         match self.preset {
             Some(i) if self.d == PRESETS[i].d => PRESETS[i].name.into(),
             Some(i) => format!("{} (수정)", PRESETS[i].name),
@@ -864,6 +879,7 @@ impl Studio {
                 self.prev = self.d;
                 self.d.copy_from_slice(&vals[..6]);
                 self.preset = PRESETS.iter().position(|p| p.d == self.d);
+                self.empirical.active_id = None;
                 if vals.len() == 25 {
                     self.density = vals[8];
                     self.fill.copy_from_slice(&vals[9..]);
@@ -974,7 +990,7 @@ ui.separator();
             });
     }
 }
-const MIN: D = [20., 5., 2., 1., 0.35, 2.];
+const MIN: D = [20., 5., 2., 1., 0.05, 2.];
 const MAX: D = [400., 75., 45., 40., 1.4, 16.];
 
 fn suggest(brief: String, key: String, d: D, goal: f32) -> Result<(D, [usize; 2]), String> {
@@ -1119,6 +1135,13 @@ impl Studio {
                 let d = golden_ray();
                 let (k, a) = stability(d);
                 self.comparison = Some((d, k - 18.2, a));
+            }
+            if ui
+                .button(format!("실증 선박 검증 ({}척)", self.empirical.ships.len()))
+                .clicked()
+            {
+                self.view = 10;
+                self.manager.tab = 5;
             }
         });
         if self.stab_tab == 1 {
@@ -2046,7 +2069,7 @@ impl Studio {
             if self.hydro_tab == 1 {
                 ui.separator();
                 ui.label("설계 선속");
-                ui.add(Slider::new(&mut self.design_speed, 6.0..=24.0).suffix(" kn").fixed_decimals(1));
+                ui.add(Slider::new(&mut self.design_speed, 6.0..=30.0).suffix(" kn").fixed_decimals(1));
             }
         });
         if self.hydro_tab == 1 {
@@ -2067,7 +2090,7 @@ impl Studio {
                 }
             });
             ui.small("ITTC-1957 마찰저항 + 조파저항 근사 추정 · 추진효율 0.62 가정 (예비 검토용)");
-            let pts_data: Vec<(f32, f32, f32)> = (4..=24)
+            let pts_data: Vec<(f32, f32, f32)> = (4..=30)
                 .map(|sp| {
                     let (r, _, p_b) = resistance_point(d, sp as f32);
                     (sp as f32, r, p_b)
@@ -2079,16 +2102,16 @@ impl Studio {
             let r = p.clip_rect().shrink2(vec2(62., 34.));
             let q = |sp: f32, frac: f32| {
                 pos2(
-                    r.left() + r.width() * (sp - 4.) / 20.,
+                    r.left() + r.width() * (sp - 4.) / 26.,
                     r.bottom() - r.height() * frac,
                 )
             };
             for i in 0..=5 {
                 let f = i as f32 / 5.;
-                line(&p, q(4., f), q(24., f), Color32::LIGHT_GRAY);
+                line(&p, q(4., f), q(30., f), Color32::LIGHT_GRAY);
                 label(&p, q(4., f) - vec2(54., 7.), format!("{:.0}kN", f * max_r));
             }
-            for sp in (4..=24).step_by(2) {
+            for sp in (4..=30).step_by(2) {
                 line(&p, q(sp as f32, 0.), q(sp as f32, 1.), Color32::LIGHT_GRAY);
                 label(&p, q(sp as f32, 0.) + vec2(-10., 6.), format!("{sp}kn"));
             }
@@ -2445,5 +2468,43 @@ mod workspace_tests {
         app.run_full_ship_ai_design();
         assert!(!app.ai_summary.is_empty());
         assert!(review::check(app.d, &app.fit.equipment(), &app.elec.rows).is_ok());
+        // Verify empirical ship dataset loading & benchmark validation tab
+        for idx in 0..app.empirical.ships.len() {
+            app.apply_empirical(idx);
+            let snap = (
+                app.d,
+                app.layout,
+                app.fill,
+                app.density,
+                app.fit.equipment(),
+                app.fit.dn,
+                app.fit.route,
+                app.elec.rows.clone(),
+            );
+            assert!(
+                manager::valid(&snap),
+                "empirical ship {} produced invalid snapshot (layout={:?})",
+                app.empirical.ships[idx].code,
+                app.layout
+            );
+            assert!(
+                review::check(app.d, &snap.4, &snap.7).is_ok(),
+                "empirical ship {} failed outfitting/electrical check",
+                app.empirical.ships[idx].code
+            );
+        }
+        app.apply_empirical(0); // KCS
+        assert_eq!(app.vessel_label(), "KCS");
+        assert!((app.d[0] - 230.0).abs() < 0.01);
+        app.view = 10;
+        app.manager.tab = 5;
+        let out_emp = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1340., 840.))),
+                ..Default::default()
+            },
+            |ctx| app.draw(ctx),
+        );
+        assert!(out_emp.shapes.len() > 30, "empirical_db_view");
     }
 }
