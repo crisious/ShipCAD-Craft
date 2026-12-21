@@ -14,6 +14,7 @@ impl Studio {
         self.elec = Default::default();
         self.elec.rows = v.7;
         self.selected = 0;
+        self.preset = PRESETS.iter().position(|p| p.d == self.d);
         self.plans.clear();
         self.proposal = None;
         self.pending = None;

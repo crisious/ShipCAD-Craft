@@ -15,7 +15,7 @@ fn beam(span: f64, [pressure, spacing, section, inertia, limit]: [f64; 5]) -> [f
 }
 impl Check {
     pub fn show(&mut self, ctx: &Context, span: f64) {
-        Window::new("갑판 종보 · 국부 굽힘 검토")
+        Window::new(format!("{}   /   갑판 종보 · 국부 굽힘 검토", super::APP_NAME))
             .open(&mut self.open)
             .show(ctx, |ui| {
                 ui.strong(format!("프레임 간격 {span:.3} m  ·  단순지지 강재 보"));
@@ -110,7 +110,7 @@ fn waves(l: f64, b: f64, cb: f64) -> [f64; 2] {
 }
 impl Global {
     pub fn show(&mut self, ctx: &Context, d: super::D) {
-        Window::new("선체 종강도 · 선급 예비 검토").open(&mut self.open).default_width(560.).vscroll(true).show(ctx,|ui|{
+        Window::new(format!("{}   /   선체 종강도 · 선급 예비 검토", super::APP_NAME)).open(&mut self.open).default_width(560.).vscroll(true).show(ctx,|ui|{
  ui.strong("정수 중 하중 분포  /  선미 → 선수");
  ui.label("100구간 부력 적분 · 총중량과 무게중심을 부력에 맞춘 가상 적재");
  ui.add(Slider::new(&mut self.concentration,-2.0..=2.0).text("중앙 집중도  (음수는 양단 집중)"));

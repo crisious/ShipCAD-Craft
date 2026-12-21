@@ -3,6 +3,18 @@ use std::path::Path;
 type Plan = Vec<[f32; 3]>;
 const TYPES: [&str; 4] = ["탱크", "펌프", "밸브", "분전반"];
 const TAG: [&str; 4] = ["TK", "P", "V", "DB"];
+const SPECS: [(&str, f32, f32); 4] = [
+    ("CS SCH-40", 1.0, 7850.),
+    ("CS SCH-80", 1.38, 7850.),
+    ("SUS316L", 0.92, 8000.),
+    ("CuNi 90/10", 0.95, 8900.),
+];
+fn pipe_unit_weight(dn: usize, spec: usize) -> f32 {
+    let (_, sch, rho) = SPECS[spec.min(SPECS.len() - 1)];
+    let d_m = (dn as f32).max(15.) * 0.001 + 0.006;
+    let t_m = (0.0028 + d_m * 0.036) * sch;
+    PI * (d_m - t_m).max(0.004) * t_m * rho
+}
 #[derive(Default)]
 pub struct Fit {
     pub(super) items: Plan,
@@ -11,6 +23,7 @@ pub struct Fit {
     angle: f32,
     zoom: f32,
     pub(super) dn: usize,
+    spec: usize,
     brief: String,
     pending: Option<std::sync::mpsc::Receiver<Result<Plan, String>>>,
     proposal: Option<Plan>,
@@ -78,7 +91,7 @@ impl Fit {
         let l = d[0] * 0.25;
         let w = d[1] * 0.8;
         ui.horizontal_wrapped(|ui| {
-            for (i, name) in ["3D 의장", "평면 배치", "계통도", "자재표"]
+            for (i, name) in ["3D 의장", "평면 배치", "계통도", "2D 도면", "자재표"]
                 .iter()
                 .enumerate()
             {
@@ -88,7 +101,7 @@ impl Fit {
             if ui.button("기본 자동 배치").clicked() {
                 self.items = automatic();
             }
-            if ui.checkbox(&mut self.route, "Y축 우선").changed() {}
+            ui.checkbox(&mut self.route, "Y축 우선");
             if ui.button("시점 초기화").clicked() {
                 self.zoom = 1.;
                 self.angle = 0.55;
@@ -96,6 +109,14 @@ impl Fit {
 
             ui.label("DN");
             ui.add(DragValue::new(&mut self.dn).range(15..=300));
+            ComboBox::from_id_salt("pipe_spec")
+                .width(106.)
+                .selected_text(SPECS[self.spec].0)
+                .show_ui(ui, |ui| {
+                    for (idx, (name, _, _)) in SPECS.iter().enumerate() {
+                        ui.selectable_value(&mut self.spec, idx, *name);
+                    }
+                });
         });
         ui.horizontal_wrapped(|ui| {
             for (j, (label, color)) in [
@@ -177,14 +198,135 @@ if ui.button("제안 적용").clicked(){self.items=plan;self.active=0;self.propo
                 })
                 .sum::<f32>()
         };
-        ui.label(format!("중앙 갑판  {:.1} × {:.1} m   |   배관 {:.1} m   트레이 {:.1} m   |   장비 간격 2 m 미만 {}쌍",l,w,len(&pipes),len(&trays),clash));
+        let pipe_len = len(&pipes);
+        let tray_len = len(&trays);
+        let unit_kg = pipe_unit_weight(self.dn, self.spec);
+        let pipe_kg = pipe_len * unit_kg;
+        let tray_cables = (trays.len() * 2 + 4) as f32;
+        let tray_fill = (tray_cables * 3.8).min(100.);
+        let tray_kg_m = tray_cables * 1.45;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "중앙 갑판 {:.1} × {:.1} m  |  배관 {} DN{} {:.1} m ({:.0} kg)  |  트레이 300×60 {:.1} m (충전 {:.0}% · {:.1} kg/m)  |  간섭 {}쌍",
+                l, w, SPECS[self.spec].0, self.dn, pipe_len, pipe_kg, tray_len, tray_fill, tray_kg_m, clash
+            ));
+            if tray_fill > 60. {
+                ui.colored_label(Color32::DARK_RED, "트레이 충전율 60% 초과");
+            }
+        });
         ui.small("목록 순서로 배관 연결 · 첫 분전반에서 펌프로 연결 · 수평 길이 기준");
         if self.mode == 3 {
+            let (_, p) = ui.allocate_painter(ui.available_size(), Sense::hover());
+            let sheet = p.clip_rect().shrink(10.);
+            p.rect_filled(sheet, 0., Color32::WHITE);
+            p.rect_stroke(sheet, 0., (1.8, NAVY), StrokeKind::Inside);
+            let inner = sheet.shrink(16.);
+            p.rect_stroke(inner, 0., (1.0, NAVY), StrokeKind::Inside);
+            for c in 0..6 {
+                let x = inner.left() + inner.width() * (c as f32 + 0.5) / 6.;
+                p.text(pos2(x, sheet.top() + 8.), Align2::CENTER_CENTER, format!("{}", c + 1), FontId::monospace(10.), NAVY);
+            }
+            for r_i in 0..4 {
+                let y = inner.top() + inner.height() * (r_i as f32 + 0.5) / 4.;
+                p.text(pos2(sheet.left() + 8., y), Align2::CENTER_CENTER, ["A", "B", "C", "D"][r_i], FontId::monospace(10.), NAVY);
+            }
+            let right_col = inner.width() * 0.28;
+            let draw_area = Rect::from_min_max(inner.min, pos2(inner.right() - right_col, inner.bottom()));
+            let info_area = Rect::from_min_max(pos2(draw_area.right(), inner.top()), inner.max);
+            line(&p, pos2(draw_area.right(), inner.top()), pos2(draw_area.right(), inner.bottom()), NAVY);
+            let plan_box = Rect::from_min_max(draw_area.min + vec2(18., 28.), pos2(draw_area.right() - 18., draw_area.top() + draw_area.height() * 0.55));
+            let elev_box = Rect::from_min_max(pos2(draw_area.left() + 18., plan_box.bottom() + 34.), draw_area.max - vec2(18., 24.));
+            p.text(plan_box.left_top() - vec2(0., 16.), Align2::LEFT_TOP, format!("PLAN VIEW  —  MACHINERY DECK ({l:.1} × {w:.1} m)"), FontId::monospace(11.5), NAVY);
+            p.rect_stroke(plan_box, 0., (1.2, NAVY), StrokeKind::Middle);
+            let to_plan = |q: Vec2| pos2(plan_box.left() + q.x / l * plan_box.width(), plan_box.top() + q.y / w * plan_box.height());
+            for &(i, j) in &pipes {
+                let a = point(self.items[i]);
+                let b = point(self.items[j]);
+                let m = if self.route { vec2(a.x, b.y) } else { vec2(b.x, a.y) };
+                p.add(Shape::line(vec![to_plan(a), to_plan(m), to_plan(b)], (1.8, rgb(12, 134, 64))));
+            }
+            for &(i, j) in &trays {
+                let a = point(self.items[i]);
+                let b = point(self.items[j]);
+                let m = if self.route { vec2(a.x, b.y) } else { vec2(b.x, a.y) };
+                p.add(Shape::line(vec![to_plan(a), to_plan(m), to_plan(b)], (1.4, rgb(212, 132, 12))));
+            }
+            for (i, &a) in self.items.iter().enumerate() {
+                let pt = to_plan(point(a));
+                p.circle(pt, 7., Color32::WHITE, (1.2, NAVY));
+                p.text(pt + vec2(0., -10.), Align2::CENTER_BOTTOM, tag(i, a), FontId::monospace(10.), NAVY);
+            }
+            // Elevation view
+            p.text(elev_box.left_top() - vec2(0., 16.), Align2::LEFT_TOP, "ELEVATION VIEW  —  LONGITUDINAL ARRANGEMENT", FontId::monospace(11.5), NAVY);
+            p.rect_stroke(elev_box, 0., (1.2, NAVY), StrokeKind::Middle);
+            let deck_y = elev_box.bottom() - 18.;
+            line(&p, pos2(elev_box.left(), deck_y), pos2(elev_box.right(), deck_y), NAVY);
+            for (i, &a) in self.items.iter().enumerate() {
+                let x = elev_box.left() + a[1] / 100. * elev_box.width();
+                let h_px = [44., 22., 18., 34.][a[0] as usize];
+                let box_r = Rect::from_min_max(pos2(x - 10., deck_y - h_px), pos2(x + 10., deck_y));
+                p.rect_stroke(box_r, 0., (1.1, NAVY), StrokeKind::Middle);
+                p.text(pos2(x, box_r.top() - 4.), Align2::CENTER_BOTTOM, tag(i, a), FontId::monospace(9.5), NAVY);
+            }
+            // Right column: MTO list + Title Block
+            let tb_h = 112.;
+            let mto_rect = Rect::from_min_max(info_area.min + vec2(8., 8.), pos2(info_area.right() - 8., info_area.bottom() - tb_h - 6.));
+            p.text(mto_rect.left_top(), Align2::LEFT_TOP, "MTO / BILL OF MATERIALS", FontId::monospace(11.), NAVY);
+            let mut y = mto_rect.top() + 18.;
+            for line_txt in [
+                format!("PIPE  {}  DN{}", SPECS[self.spec].0, self.dn),
+                format!("  LEN {:.1} m  /  WT {:.0} kg", pipe_len, pipe_kg),
+                format!("TRAY  300x60  {:.1} m  ({:.0}%)", tray_len, tray_fill),
+                format!("EQUIP COUNT : {} EA", self.items.len()),
+            ] {
+                p.text(pos2(mto_rect.left(), y), Align2::LEFT_TOP, line_txt, FontId::monospace(10.5), NAVY);
+                y += 15.;
+            }
+            y += 6.;
+            for (i, &a) in self.items.iter().enumerate() {
+                if y > mto_rect.bottom() - 14. {
+                    break;
+                }
+                let q = point(a);
+                p.text(
+                    pos2(mto_rect.left(), y),
+                    Align2::LEFT_TOP,
+                    format!("{:<6} {:<4} ({:.1},{:.1})", tag(i, a), TYPES[a[0] as usize], q.x, q.y),
+                    FontId::monospace(10.),
+                    rgb(55, 76, 98),
+                );
+                y += 14.;
+            }
+            let tb = Rect::from_min_max(pos2(info_area.left(), info_area.bottom() - tb_h), info_area.max);
+            p.rect_filled(Rect::from_min_size(tb.min, vec2(tb.width(), 24.)), 0., rgb(17, 34, 54));
+            p.text(tb.min + vec2(8., 12.), Align2::LEFT_CENTER, format!("{APP_NAME}  ·  PRODUCTION DRAWING"), FontId::monospace(11.), Color32::WHITE);
+            p.rect_stroke(tb, 0., (1.2, NAVY), StrokeKind::Inside);
+            for (k, txt) in [
+                format!("DWG NO : SC-OF-DN{}-01", self.dn),
+                format!("TITLE  : MACHINERY OUTFITTING GA"),
+                format!("SPEC   : {}  |  SCALE 1:100", SPECS[self.spec].0),
+                format!("REV    : R01  |  SHEET A3 (CONCEPT)"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let ly = tb.top() + 34. + k as f32 * 19.;
+                line(&p, pos2(tb.left(), ly - 7.), pos2(tb.right(), ly - 7.), rgb(195, 208, 222));
+                p.text(pos2(tb.left() + 8., ly), Align2::LEFT_TOP, txt, FontId::monospace(10.5), NAVY);
+            }
+            return;
+        }
+        if self.mode == 4 {
             let mut rows = format!(
-                "태그\t품목\tX(m)\tY(m)\n배관 DN{}\t{:.2} m\n트레이\t{:.2} m\n",
+                "태그\t품목\t사양 / X(m)\t수량 / Y(m)\n배관 DN{}\t{}\t{:.2} m\t{:.1} kg ({:.1} kg/m)\n트레이\t300×60\t{:.2} m\t충전 {:.0}% ({:.1} kg/m)\n",
                 self.dn,
-                len(&pipes),
-                len(&trays)
+                SPECS[self.spec].0,
+                pipe_len,
+                pipe_kg,
+                unit_kg,
+                tray_len,
+                tray_fill,
+                tray_kg_m
             );
             for (i, &a) in self.items.iter().enumerate() {
                 let q = point(a);
@@ -202,7 +344,7 @@ if ui.button("제안 적용").clicked(){self.items=plan;self.active=0;self.propo
             ScrollArea::vertical().show(ui, |ui| {
                 Grid::new("materials")
                     .striped(true)
-                    .spacing([40., 7.])
+                    .spacing([36., 7.])
                     .show(ui, |ui| {
                         for row in rows.lines() {
                             for col in row.split('\t') {

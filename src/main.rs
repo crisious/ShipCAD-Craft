@@ -3,10 +3,92 @@ mod electric;
 mod manager;
 mod outfit;
 mod review;
+mod workspace;
 use eframe::egui::*;
 use std::f32::consts::PI;
+const APP_NAME: &str = "ShipCAD.AI";
 type D = [f32; 6];
 const INIT: D = [156., 26., 15., 10., 0.8, 7.];
+#[derive(Clone, Copy)]
+struct ShipPreset {
+    name: &'static str,
+    tag: &'static str,
+    summary: &'static str,
+    d: D,
+    layout: [usize; 2],
+    density: f32,
+    kg: f32,
+    goal: f32,
+    fill: f32,
+}
+const PRESETS: [ShipPreset; 6] = [
+    ShipPreset {
+        name: "표준 화물선",
+        tag: "General Cargo",
+        summary: "범용 중형 화물선 기본 치수",
+        d: INIT,
+        layout: [4, 7],
+        density: 1.025,
+        kg: 8.0,
+        goal: 30000.,
+        fill: 0.,
+    },
+    ShipPreset {
+        name: "컨테이너선",
+        tag: "Container",
+        summary: "세장비 큰 고속 컨테이너선 (파나막스급)",
+        d: [260., 32.2, 21.5, 12.5, 0.66, 10.],
+        layout: [3, 10],
+        density: 0.72,
+        kg: 11.5,
+        goal: 68000.,
+        fill: 65.,
+    },
+    ShipPreset {
+        name: "유조선",
+        tag: "Tanker",
+        summary: "광폭·고충실도 원유 운반선",
+        d: [245., 42., 21., 14.8, 1.08, 8.],
+        layout: [2, 8],
+        density: 0.86,
+        kg: 10.2,
+        goal: 120000.,
+        fill: 85.,
+    },
+    ShipPreset {
+        name: "RO-RO선",
+        tag: "RO-RO / PCC",
+        summary: "다층 차량 갑판형 RO-RO 운반선",
+        d: [195., 32.2, 28., 9.2, 0.74, 7.],
+        layout: [6, 8],
+        density: 0.45,
+        kg: 14.0,
+        goal: 40000.,
+        fill: 55.,
+    },
+    ShipPreset {
+        name: "벌크선",
+        tag: "Bulk Carrier",
+        summary: "대형 건화물 벌크선 (파나막스급)",
+        d: [225., 32.2, 19.8, 13.6, 1.02, 7.],
+        layout: [2, 9],
+        density: 1.35,
+        kg: 9.8,
+        goal: 78000.,
+        fill: 80.,
+    },
+    ShipPreset {
+        name: "해양작업지원선",
+        tag: "OSV",
+        summary: "소형·기동형 해양 플랜트 지원선",
+        d: [86., 18.5, 8.2, 6.2, 0.72, 5.],
+        layout: [3, 6],
+        density: 1.025,
+        kg: 4.5,
+        goal: 6800.,
+        fill: 40.,
+    },
+];
 fn width(d: D, x: f32, z: f32) -> f32 {
     let bow = (1. - x.powf(3. + 6. * d[4])).max(0.).powf(1.4 - d[4]);
     let stern = 1. - (1. - x).powi(12) * (0.85 - 0.62 * z);
@@ -29,6 +111,7 @@ fn mass(d: D) -> f32 {
     volume(d, d[3], 0., 1.) * 1.025
 }
 struct Studio {
+    workspace: workspace::Workspace,
     manager: manager::Manager,
     review: bool,
     reply: String,
@@ -40,6 +123,7 @@ struct Studio {
     global: beam::Global,
     layout: [usize; 2],
     block: usize,
+    struct_tab: usize,
     shell: bool,
     decks: bool,
     posts: bool,
@@ -67,8 +151,9 @@ struct Studio {
     grid: bool,
     water: bool,
     selected: usize,
+    preset: Option<usize>,
 }
-const MODES: [&str; 11] = [
+const MODES: [&str; 12] = [
     "선체 모델",
     "선도",
     "구획 배치",
@@ -80,8 +165,15 @@ const MODES: [&str; 11] = [
     "의장 설계",
     "계통전장",
     "데이터 관리",
+    "작업 흐름",
 ];
 fn main() -> eframe::Result {
+    // winit builds the macOS About, Hide and Quit items from the process name.
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSProcessInfo, NSString};
+        NSProcessInfo::processInfo().setProcessName(&NSString::from_str(APP_NAME));
+    }
     let shot = std::env::args().skip_while(|s| s != "--screenshot").nth(1);
     let mut opt = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
@@ -104,67 +196,101 @@ fn main() -> eframe::Result {
         }
     }
     eframe::run_native(
-        "Hull Studio   —   초기 선박 설계",
+        APP_NAME,
         opt,
-        Box::new(move |cc| {
-            let mut fonts = FontDefinitions::default();
-            if let Ok(bytes) = std::fs::read("/System/Library/Fonts/AppleSDGothicNeo.ttc") {
-                fonts
-                    .font_data
-                    .insert("kr".into(), FontData::from_owned(bytes).into());
-                fonts
-                    .families
-                    .get_mut(&FontFamily::Proportional)
-                    .unwrap()
-                    .push("kr".into());
-            }
-            cc.egui_ctx.set_fonts(fonts);
-            cc.egui_ctx.set_visuals(Visuals::light());
-            Ok(Box::new(Studio {
-                manager: Default::default(),
-                review: false,
-                reply: review::ANSWER.into(),
-                fit: Default::default(),
-                elec: Default::default(),
-                fill: [0.; 16],
-                density: 1.025,
-                d: INIT,
-                prev: INIT,
-                view: 10,
-                layout: [4, 7],
-                global: Default::default(),
-                beam: beam::Check {
-                    open: false,
-                    values: [10., 1., 200., 4000., 160.],
-                },
-                old_layout: [4, 7],
-                block: 4,
-                shell: true,
-                decks: true,
-                posts: true,
-                brief: String::new(),
-                yaw: 0.91,
-                pitch: 0.29,
-                zoom: 1.,
-                goal: 30000.,
-                plans: vec![],
-                msg: "준비".into(),
-                shot,
-                frame: 0,
-                kg: 8.,
-                angle: 6,
-                comparison: None,
-                cached: [0.; 6],
-                results: Default::default(),
-                key: std::env::var("OPENAI_API_KEY").unwrap_or_default(),
-                pending: None,
-                proposal: None,
-                grid: true,
-                water: true,
-                selected: 0,
-            }))
-        }),
+        Box::new(move |cc| Ok(Box::new(Studio::new(&cc.egui_ctx, shot)))),
     )
+}
+impl Studio {
+    fn new(ctx: &Context, shot: Option<String>) -> Self {
+        let mut fonts = FontDefinitions::default();
+        if let Ok(bytes) = std::fs::read("/System/Library/Fonts/AppleSDGothicNeo.ttc") {
+            fonts
+                .font_data
+                .insert("kr".into(), FontData::from_owned(bytes).into());
+            fonts
+                .families
+                .get_mut(&FontFamily::Proportional)
+                .unwrap()
+                .push("kr".into());
+        }
+        ctx.set_fonts(fonts);
+        ctx.set_visuals(Visuals::light());
+        Studio {
+            workspace: workspace::Workspace::new(ctx),
+            manager: Default::default(),
+            review: false,
+            reply: review::ANSWER.into(),
+            fit: Default::default(),
+            elec: Default::default(),
+            fill: [0.; 16],
+            density: 1.025,
+            d: INIT,
+            prev: INIT,
+            view: 0,
+            layout: [4, 7],
+            global: Default::default(),
+            beam: beam::Check {
+                open: false,
+                values: [10., 1., 200., 4000., 160.],
+            },
+            old_layout: [4, 7],
+            block: 4,
+            struct_tab: 0,
+            shell: true,
+            decks: true,
+            posts: true,
+            brief: String::new(),
+            yaw: 0.84,
+            pitch: 0.4,
+            zoom: 1.,
+            goal: 30000.,
+            plans: vec![],
+            msg: "준비".into(),
+            shot,
+            frame: 0,
+            kg: 8.,
+            angle: 6,
+            comparison: None,
+            cached: [0.; 6],
+            results: Default::default(),
+            key: std::env::var("OPENAI_API_KEY").unwrap_or_default(),
+            pending: None,
+            proposal: None,
+            grid: true,
+            water: true,
+            selected: 0,
+            preset: Some(0),
+        }
+    }
+    fn apply_preset(&mut self, index: usize) {
+        let p = PRESETS[index];
+        self.old_layout = self.layout;
+        self.prev = self.d;
+        self.d = p.d;
+        self.layout = p.layout;
+        self.density = p.density;
+        self.kg = p.kg;
+        self.goal = p.goal;
+        self.fill = [0.; 16];
+        self.fill[..p.d[5] as usize].fill(p.fill);
+        self.block = self.block.min(p.d[5] as usize).max(1);
+        self.selected = 0;
+        self.plans.clear();
+        self.proposal = None;
+        self.preset = Some(index);
+        self.msg = format!("{} 프리셋 적용", p.name);
+        if self.view == 4 {
+            self.search();
+        }
+    }
+    fn vessel_label(&self) -> String {
+        match self.preset {
+            Some(i) if self.d == PRESETS[i].d => PRESETS[i].name.into(),
+            Some(i) => format!("{} (수정)", PRESETS[i].name),
+            None => "사용자 설계".into(),
+        }
+    }
 }
 fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
@@ -178,8 +304,17 @@ fn line(p: &Painter, a: Pos2, b: Pos2, c: Color32) {
 }
 impl Studio {
     fn hull(&mut self, ui: &mut Ui) {
-        let (res, p) = ui.allocate_painter(ui.available_size(), Sense::drag());
-        if res.dragged() {
+        let (res, p) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
+        if res.double_clicked() {
+            self.zoom = 1.;
+            self.workspace.pan = Vec2::ZERO;
+            self.pitch = 0.4;
+            self.yaw = 0.84;
+        }
+        if res.dragged_by(PointerButton::Secondary) {
+            self.workspace.pan += res.drag_delta();
+        }
+        if res.dragged_by(PointerButton::Primary) {
             self.yaw += res.drag_delta().x * 0.008;
             self.pitch = (self.pitch + res.drag_delta().y * 0.007).clamp(-1.45, 1.55);
         }
@@ -188,17 +323,27 @@ impl Studio {
                 (self.zoom * ui.input(|i| (i.smooth_scroll_delta.y * 0.003).exp())).clamp(0.35, 5.);
         }
         let r = res.rect;
+        self.workspace.background(&p, r);
+        let dark = !self.workspace.light;
+        let edge = if dark { rgb(173, 232, 255) } else { NAVY };
+        let rule = if dark {
+            Color32::from_rgba_unmultiplied(191, 230, 252, 146)
+        } else {
+            NAVY
+        };
+        let fg = if dark { rgb(212, 232, 247) } else { NAVY };
         let d = self.d;
         let n = d[5] as usize;
         let (sy, cy) = self.yaw.sin_cos();
         let (sp, cp) = self.pitch.sin_cos();
         let scale = self.zoom
-            * (r.width() * 0.81 / (d[0] * cy.abs() + d[1] * sy.abs())).min(
+            * (r.width() * 0.85 / (d[0] * cy.abs() + d[1] * sy.abs())).min(
                 r.height() * 0.79 / ((d[0] * sy.abs() + d[1] * cy.abs()) * sp.abs() + d[2] * cp),
             );
         let project = |x: f32, y: f32, z: f32| {
             let a = (x - 0.5) * d[0];
             r.center()
+                + self.workspace.pan
                 + vec2(
                     a * cy + y * sy,
                     (-a * sy + y * cy) * sp - (z - 0.5) * d[2] * cp,
@@ -221,7 +366,8 @@ impl Studio {
             for j in -14..14 {
                 let u = j as f32 / 14.;
                 let v = u + 1. / 14.;
-                let shade = 0.66 + 0.31 * (u.abs() * PI * 0.78).sin();
+                let depth = (u + v) * 0.5;
+                let shade = 0.74 + 0.25 * (depth.abs() * PI * 0.64).sin();
                 let k = (x * n as f32) as usize;
                 let c = if self.view == 2 {
                     if self.selected == k + 1 {
@@ -229,17 +375,23 @@ impl Studio {
                     } else {
                         colors[k % 4]
                     }
-                } else if u.abs() < 0.72 {
-                    rgb(105, 143, 204)
+                } else if depth * depth < d[3] / d[2] {
+                    if dark {
+                        rgb(24, 145, 217)
+                    } else {
+                        rgb(73, 130, 201)
+                    }
+                } else if dark {
+                    rgb(111, 211, 237)
                 } else {
-                    rgb(233, 216, 180)
+                    rgb(240, 223, 190)
                 };
                 faces.push((
                     -(x - 0.5) * d[0] * sy
                         + width(d, x, u * u) * u.signum() * cy
                         + (u * u) * d[2] * sp,
                     vec![pt(x, u), pt(b, u), pt(b, v), pt(x, v)],
-                    c.gamma_multiply(shade),
+                    c.gamma_multiply(shade * if dark { 0.64 } else { 0.77 }),
                 ));
             }
         }
@@ -263,7 +415,7 @@ impl Studio {
                     project(1.05, w, z),
                     project(-0.04, w, z),
                 ],
-                Color32::from_rgba_unmultiplied(44, 161, 235, 43),
+                Color32::from_rgba_unmultiplied(43, 175, 223, 36),
                 (0.8, rgb(99, 178, 213)),
             ));
         }
@@ -274,17 +426,24 @@ impl Studio {
                 p.add(Shape::convex_polygon(
                     f.clone(),
                     Color32::from_rgba_unmultiplied(61, 89, 145, 48),
-                    (1., NAVY),
+                    (1., rule),
                 ));
             }
-            p.add(Shape::line(f, (1.2, NAVY)));
+            p.add(Shape::line(f, (1.2, rule)));
         }
         if self.grid {
             for i in 1..48 {
                 let x = i as f32 / 48.;
                 p.add(Shape::line(
                     (-20..=20).map(|j| pt(x, j as f32 / 20.)).collect(),
-                    (0.65, Color32::from_black_alpha(82)),
+                    (
+                        0.65,
+                        if dark {
+                            Color32::from_white_alpha(98)
+                        } else {
+                            Color32::from_black_alpha(82)
+                        },
+                    ),
                 ));
             }
         }
@@ -296,64 +455,191 @@ impl Studio {
                 (0..=96)
                     .map(|i| pt(i as f32 / 96., j as f32 / 5.))
                     .collect(),
-                (if j.abs() == 5 { 1.7 } else { 0.7 }, NAVY),
+                (
+                    if j.abs() == 5 { 1.7 } else { 0.7 },
+                    if j.abs() == 5 { edge } else { rule },
+                ),
             ));
         }
-        let o = r.left_bottom() + vec2(57., -56.);
-        for (v, c, t) in [
-            (vec2(cy, -sy * sp), Color32::RED, "X"),
-            (vec2(sy, cy * sp), rgb(0, 150, 80), "Y"),
-            (vec2(0., -cp), Color32::BLUE, "Z"),
-        ] {
-            p.arrow(o, v * 46., (2., c));
-            label(&p, o + v * 51., t);
+        if self.water {
+            let t = (d[3] / d[2]).sqrt();
+            for sign in [-1., 1.] {
+                p.add(Shape::line(
+                    (0..=96).map(|i| pt(i as f32 / 96., sign * t)).collect(),
+                    (
+                        1.6,
+                        if dark {
+                            rgb(255, 192, 89)
+                        } else {
+                            rgb(207, 110, 32)
+                        },
+                    ),
+                ));
+            }
         }
-        label(
-            &p,
-            r.min + vec2(12., 10.),
-            format!(
-                "3D   /   {}     ·     {:.0}% ",
-                MODES[self.view],
-                self.zoom * 100.
-            ),
+        let o = r.left_bottom() + vec2(66., -61.);
+        for (v, c, t) in [
+            (vec2(cy, -sy * sp), rgb(253, 119, 107), "X"),
+            (vec2(sy, cy * sp), rgb(31, 195, 143), "Y"),
+            (vec2(0., -cp), rgb(57, 158, 255), "Z"),
+        ] {
+            if v.length() > 0.02 {
+                p.arrow(o, v * 36., (2., c));
+                p.text(
+                    o + v * 47.,
+                    Align2::CENTER_CENTER,
+                    t,
+                    FontId::monospace(13.),
+                    fg,
+                );
+            }
+        }
+        p.circle_filled(o, 3., fg);
+        let text = |a: Pos2, align: Align2, value: String| {
+            p.text(a, align, value, FontId::proportional(13.), fg);
+        };
+        text(
+            r.min + vec2(22., 19.),
+            Align2::LEFT_TOP,
+            format!("{}    /    {}    ·    3D", self.vessel_label(), MODES[self.view]),
         );
+        text(
+            r.right_top() + vec2(-22., 19.),
+            Align2::RIGHT_TOP,
+            format!("{:.0}%    |    직교 투영", self.zoom * 100.),
+        );
+        if r.width() > 600. {
+            text(
+                r.center_bottom() - vec2(0., 22.),
+                Align2::CENTER_BOTTOM,
+                "드래그 회전    ·    오른쪽 드래그 이동    ·    휠 확대    ·    두 번 클릭 초기화"
+                    .into(),
+            );
+        }
+        let span = [0.1, 0.2, 0.5, 1., 2., 5., 10., 20., 50., 100.]
+            .into_iter()
+            .filter(|v| v * scale < 120.)
+            .last()
+            .unwrap_or(0.1);
+        let b = r.right_bottom() - vec2(24., 25.);
+        let a = b - vec2(span * scale, 0.);
+        if r.width() > 420. {
+            for (x, y) in [(a, b), (a, a - vec2(0., 6.)), (b, b - vec2(0., 6.))] {
+                line(&p, x, y, fg);
+            }
+            text(b - vec2(0., 9.), Align2::RIGHT_BOTTOM, format!("{span} m"));
+        }
     }
     fn plot(&self, ui: &mut Ui) {
         let d = self.d;
         let (_, p) = ui.allocate_painter(ui.available_size(), Sense::hover());
-        let r = p.clip_rect().shrink(55.);
+        let r = p.clip_rect().shrink2(vec2(52., 34.));
         let q = |x: f32, y: f32| pos2(r.left() + r.width() * x, r.bottom() - r.height() * y);
         for i in 0..=20 {
             let x = i as f32 / 20.;
-            line(&p, q(x, 0.), q(x, 1.), Color32::LIGHT_GRAY);
-            line(&p, q(0., x), q(1., x), Color32::LIGHT_GRAY);
+            line(&p, q(x, 0.), q(x, 1.), rgb(228, 234, 241));
+            line(&p, q(0., x), q(1., x), rgb(228, 234, 241));
         }
         if self.view == 1 {
-            label(&p, q(0., 1.06), "반폭도  /  WATERLINES");
-            label(&p, q(0., 0.46), "정면도  /  SECTIONS");
-            for i in 1..=16 {
-                let z = i as f32 / 16.;
+            // 1) Top band: Sheer Plan (Profile & Buttock Lines) [y: 0.72..0.97]
+            label(&p, q(0., 1.02), "측면도  /  SHEER PLAN (종단선 · Buttocks)");
+            let sheer_y = |z: f32| 0.73 + z * 0.23;
+            let wl_z = (d[3] / d[2]).clamp(0., 1.);
+            line(&p, q(0., sheer_y(0.)), q(1., sheer_y(0.)), NAVY);
+            line(&p, q(0., sheer_y(wl_z)), q(1., sheer_y(wl_z)), rgb(219, 114, 27));
+            p.text(
+                q(1., sheer_y(wl_z)) + vec2(4., 0.),
+                Align2::LEFT_CENTER,
+                format!("WL {:.1}m", d[3]),
+                FontId::proportional(11.),
+                rgb(219, 114, 27),
+            );
+            for st in 0..=10 {
+                let x = st as f32 / 10.;
+                line(&p, q(x, sheer_y(0.)), q(x, sheer_y(1.)), rgb(196, 208, 222));
+                p.text(
+                    q(x, 0.715),
+                    Align2::CENTER_TOP,
+                    format!("S{st}"),
+                    FontId::monospace(10.5),
+                    rgb(90, 112, 136),
+                );
+            }
+            // Buttock curves (solve z where width(d, x, z) == target half-beam)
+            for (bi, frac) in [0.02, 0.25, 0.50, 0.75, 0.92].into_iter().enumerate() {
+                let target = d[1] * 0.5 * frac;
+                let mut pts = vec![];
+                for j in 0..=100 {
+                    let x = j as f32 / 100.;
+                    if width(d, x, 1.) >= target {
+                        let (mut lo, mut hi) = (0f32, 1f32);
+                        for _ in 0..14 {
+                            let mid = (lo + hi) * 0.5;
+                            if width(d, x, mid) < target {
+                                lo = mid;
+                            } else {
+                                hi = mid;
+                            }
+                        }
+                        pts.push(q(x, sheer_y(hi)));
+                    }
+                }
+                if pts.len() >= 2 {
+                    let col = if bi == 0 { NAVY } else { rgb(30, 110, 198) };
+                    p.add(Shape::line(pts, (if bi == 0 { 1.6 } else { 1.0 }, col)));
+                }
+            }
+            // Sheer deck line
+            p.add(Shape::line(
+                (0..=100).map(|j| q(j as f32 / 100., sheer_y(1.))).collect(),
+                (1.5, NAVY),
+            ));
+
+            // 2) Middle band: Half-Breadth Plan (Waterlines) [y: 0.39..0.67]
+            label(&p, q(0., 0.695), "반폭도  /  HALF-BREADTH PLAN (수선 · Waterlines)");
+            line(&p, q(0., 0.53), q(1., 0.53), rgb(160, 178, 198));
+            for i in 1..=12 {
+                let z = i as f32 / 12.;
+                let is_wl = (z - wl_z).abs() < 0.05;
+                let col = if is_wl { rgb(219, 114, 27) } else { rgb(29, 149, 92) };
                 for s in [-1., 1.] {
                     p.add(Shape::line(
                         (0..=100)
                             .map(|j| {
                                 let x = j as f32 / 100.;
-                                q(x, 0.76 + s * width(d, x, z) / d[1] * 0.46)
+                                q(x, 0.53 + s * width(d, x, z) / d[1] * 0.25)
                             })
                             .collect(),
-                        (1., rgb(38, 154, 87)),
-                    ));
-                    p.add(Shape::line(
-                        (0..=80)
-                            .map(|j| {
-                                let h = (j as f32 / 80.).powi(2);
-                                q(0.5 + s * width(d, z - 0.03, h) / d[1] * 0.55, h * 0.39)
-                            })
-                            .collect(),
-                        (1., NAVY),
+                        (if is_wl { 1.6 } else { 0.95 }, col),
                     ));
                 }
             }
+
+            // 3) Bottom band: Body Plan (AFT left / FWD right) [y: 0.02..0.33]
+            label(&p, q(0., 0.355), "정면도  /  BODY PLAN (좌: 선미 AFT  |  우: 선수 FWD)");
+            line(&p, q(0.5, 0.02), q(0.5, 0.33), NAVY);
+            line(
+                &p,
+                q(0.22, 0.02 + wl_z * 0.30),
+                q(0.78, 0.02 + wl_z * 0.30),
+                rgb(219, 114, 27),
+            );
+            for i in 1..=16 {
+                let x = i as f32 / 17.;
+                let side = if x >= 0.5 { 1. } else { -1. };
+                let col = if x >= 0.5 { rgb(24, 94, 178) } else { rgb(17, 131, 116) };
+                p.add(Shape::line(
+                    (0..=80)
+                        .map(|j| {
+                            let h = (j as f32 / 80.).powi(2);
+                            q(0.5 + side * width(d, x, h) / d[1] * 0.48, 0.02 + h * 0.30)
+                        })
+                        .collect(),
+                    (1.1, col),
+                ));
+            }
+            p.text(q(0.24, 0.31), Align2::LEFT_TOP, "AFT (선미)", FontId::proportional(11.5), rgb(17, 131, 116));
+            p.text(q(0.76, 0.31), Align2::RIGHT_TOP, "FWD (선수)", FontId::proportional(11.5), rgb(24, 94, 178));
         }
     }
     fn search(&mut self) {
@@ -386,6 +672,11 @@ fn csv(d: D) -> String {
 }
 impl eframe::App for Studio {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.draw(ctx);
+    }
+}
+impl Studio {
+    fn draw(&mut self, ctx: &Context) {
         if let Some(file) = &self.shot {
             self.frame += 1;
             ctx.request_repaint();
@@ -423,22 +714,23 @@ impl eframe::App for Studio {
             }
         });
         TopBottomPanel::top("menu")
-            .frame(Frame::new().fill(rgb(232, 238, 246)).inner_margin(6))
+            .exact_height(54.)
+            .frame(
+                Frame::new()
+                    .fill(rgb(17, 34, 54))
+                    .inner_margin(Margin::symmetric(15, 0)),
+            )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.strong("HULL STUDIO");
-                    ui.separator();
-                    if ui.button("새 설계").clicked() {
-                        self.old_layout = self.layout;
-                        self.prev = self.d;
-                        self.d = INIT;
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    workspace::brand(ui);
+                    if workspace::file_action(ui, 12, "새 설계") {
                         self.fit = Default::default();
                         self.elec = Default::default();
-                        self.fill = [0.; 16];
-                        self.density = 1.025;
-                        self.layout = [4, 7];
+                        self.apply_preset(0);
+                        self.msg = "새 설계 초기화".into();
                     }
-                    if ui.button("저장").clicked() {
+                    if workspace::file_action(ui, 13, "저장") {
                         self.msg = if std::fs::write(
                             &path,
                             format!(
@@ -465,62 +757,28 @@ impl eframe::App for Studio {
                         }
                         .into();
                     }
-                    if ui.button("열기").clicked() {
+                    if workspace::file_action(ui, 14, "열기") {
                         self.fit = outfit::Fit::load(&path);
                         self.elec = electric::Panel::load(&path);
                         input = Some(std::fs::read_to_string(&path).unwrap_or_default());
                     }
-                    if ui.button("이전 설계").clicked() {
+                    if workspace::file_action(ui, 15, "이전 설계") {
                         std::mem::swap(&mut self.layout, &mut self.old_layout);
                         std::mem::swap(&mut self.d, &mut self.prev);
                     }
-                    ui.separator();
-                    for (i, t) in MODES.iter().enumerate() {
-                        if ui.selectable_label(self.view == i, *t).clicked() {
-                            self.view = i;
-                        }
-                    }
-                });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    for (name, y, h) in [
-                        ("등각", 0.62, 0.49),
-                        ("측면", 0., 0.),
-                        ("평면", 0., 1.55),
-                        ("정면", 1.57, 0.),
-                    ] {
-                        if ui.button(name).clicked() {
-                            self.yaw = y;
-                            self.pitch = h;
-                            self.zoom = 1.;
-                            if self.view != 2 && self.view != 6 {
-                                self.view = 0
-                            }
-                        }
-                    }
-                    ui.separator();
-                    ui.checkbox(&mut self.grid, "프레임");
-                    ui.checkbox(&mut self.water, "수선면");
-                    ui.separator();
-                    if ui.button("에이전트 통합 검토").clicked() {
-                        self.review = true;
-                    }
-                    let eq = self.fit.equipment();
-                    if !self.elec.rows.is_empty() {
-                        if let Err(e) = review::check(self.d, &eq, &self.elec.rows) {
-                            if ui
-                                .colored_label(Color32::DARK_RED, e)
-                                .interact(Sense::click())
-                                .clicked()
-                            {
-                                self.review = true;
-                            }
-                        } else {
-                            ui.colored_label(rgb(0, 120, 80), "펌프 회로 일치");
-                        }
-                    }
+                    self.actions(ui);
                 });
             });
+        self.status(ctx);
+        self.navigation(ctx);
+        TopBottomPanel::top("tools")
+            .exact_height(45.)
+            .frame(
+                Frame::new()
+                    .fill(Color32::WHITE)
+                    .inner_margin(Margin::symmetric(14, 0)),
+            )
+            .show(ctx, |ui| self.tools(ui));
         if let Some(s) = input.filter(|_| !ctx.wants_keyboard_input()) {
             let vals: Vec<_> = s
                 .trim()
@@ -546,6 +804,7 @@ impl eframe::App for Studio {
                 self.old_layout = self.layout;
                 self.prev = self.d;
                 self.d.copy_from_slice(&vals[..6]);
+                self.preset = PRESETS.iter().position(|p| p.d == self.d);
                 if vals.len() == 25 {
                     self.density = vals[8];
                     self.fill.copy_from_slice(&vals[9..]);
@@ -560,120 +819,29 @@ impl eframe::App for Studio {
                 self.msg = "설계 데이터 없음 또는 범위 오류".into()
             }
         }
-        TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(&self.msg);
-                ui.separator();
-                ui.label("개념 설계 추정값   ·   실제 건조 및 운항 판단에 사용 금지");
-            });
-        });
-        SidePanel::left("tree").exact_width(228.).show(ctx, |ui| {
-            ui.add_space(6.);
-            ui.colored_label(NAVY, "설계 탐색기   /   MODEL");
-            ui.separator();
-            ui.strong("▾   Vessel 01");
-            ScrollArea::vertical().show(ui, |ui| {
-                ui.indent("a", |ui| {
-                    for i in [0, 10, 9, 8, 6, 1, 2, 7, 3, 5] {
-                        if ui
-                            .selectable_label(
-                                self.view == i,
-                                format!("{}    {}", if i == 2 { "▾" } else { "◇" }, MODES[i]),
-                            )
-                            .clicked()
-                        {
-                            self.view = i;
-                            self.selected = 0;
-                        }
-                        if i == 2 {
-                            ui.indent("b", |ui| {
-                                for k in 1..=self.d[5] as usize {
-                                    if ui
-                                        .selectable_label(
-                                            self.selected == k,
-                                            format!("C-{k:02}    구획 {k}"),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.selected = k;
-                                        self.view = 2;
-                                    }
-                                }
-                            });
-                        }
-                    }
-                });
-                ui.separator();
-                ui.colored_label(NAVY, "주요 치수   /   DIMENSIONS");
-                ui.add_space(5.);
-                Grid::new("data").spacing([14., 7.]).show(ui, |ui| {
-                    for (i, t) in [
-                        "길이 L (m)",
-                        "폭 B (m)",
-                        "깊이 D (m)",
-                        "흘수 T (m)",
-                        "선형 충실도",
-                        "구획 수",
-                    ]
-                    .iter()
-                    .enumerate()
-                    {
-                        ui.label(*t);
-                        let old = self.d;
-                        let v = ui.add(
-                            DragValue::new(&mut self.d[i])
-                                .range(MIN[i]..=MAX[i])
-                                .speed(if i == 4 { 0.01 } else { 0.1 })
-                                .max_decimals(if i == 5 { 0 } else { 2 }),
-                        );
-                        if v.drag_started() || v.gained_focus() {
-                            self.prev = old;
-                        }
-                        ui.end_row();
-                    }
-                });
-                self.d[5] = self.d[5].round();
-                self.d[3] = self.d[3].min(self.d[2]);
-                ui.separator();
-                if ui
-                    .add_sized(
-                        [206., 31.],
-                        Button::new(RichText::new("자동 설계 에이전트").color(Color32::WHITE))
-                            .fill(NAVY),
-                    )
-                    .clicked()
-                {
-                    self.view = 4;
-                    self.search();
-                }
-            });
-        });
         let d = self.d;
-        let m = mass(d);
-        TopBottomPanel::bottom("results")
-            .exact_height(90.)
-            .show(ctx, |ui| {
-                ui.colored_label(NAVY, "계산 결과   /   HYDROSTATICS");
-                ui.separator();
-                ui.columns(5, |cols| {
-                    for (u, (t, s)) in cols.iter_mut().zip([
-                        ("배수량", format!("{m:.1} t")),
-                        ("침수 체적", format!("{:.1} m³", m / 1.025)),
-                        (
-                            "방형계수 Cb",
-                            format!("{:.3}", m / 1.025 / d[0] / d[1] / d[3]),
-                        ),
-                        ("건현", format!("{:.2} m", d[2] - d[3])),
-                        ("구획 간격", format!("{:.2} m", d[0] / d[5])),
-                    ]) {
-                        u.label(t);
-                        u.heading(s);
-                    }
-                });
-            });
+        self.metrics(ctx, mass(d));
         if self.view == 4 || self.view == 2 {
             SidePanel::right("props").exact_width(270.).show(ctx,|ui|{ ScrollArea::vertical().show(ui,|ui|{
- if self.view==4{ui.heading("자동 설계");ui.label("현재 깊이와 흘수를 유지하고 길이·폭·선형을 탐색합니다.");ui.horizontal(|ui|{ui.label("목표 배수량");ui.add(DragValue::new(&mut self.goal).range(10.0..=800000.).speed(100.).suffix(" t"));});
+ if self.view==4{ui.heading(format!("{APP_NAME} 자동 설계"));
+ ui.label(RichText::new("선종 프리셋").strong());
+ let mut picked = None;
+ Grid::new("auto_presets").num_columns(2).spacing([6., 5.]).show(ui, |ui| {
+     for (i, p) in PRESETS.iter().enumerate() {
+         let on = self.preset == Some(i) && self.d == p.d;
+         if ui.add_sized([118., 25.], Button::new(p.name).selected(on)).on_hover_text(p.summary).clicked() {
+             picked = Some(i);
+         }
+         if i % 2 == 1 {
+             ui.end_row();
+         }
+     }
+ });
+ if let Some(i) = picked {
+     self.apply_preset(i);
+ }
+ ui.separator();
+ ui.label("현재 깊이와 흘수를 유지하고 길이·폭·선형을 탐색합니다.");ui.horizontal(|ui|{ui.label("목표 배수량");ui.add(DragValue::new(&mut self.goal).range(10.0..=800000.).speed(100.).suffix(" t"));});
  if ui.button("후보 계산").clicked(){self.search();}
  for (i,a) in self.plans.iter().enumerate(){ui.separator();ui.strong(format!("안 {}     {:.0} t   ({:+.1}%)",i+1,mass(*a),(mass(*a)/self.goal-1.)*100.));ui.label(format!("L {:.1}   B {:.2}   충실도 {:.2}",a[0],a[1],a[4]));if ui.button("설계 적용").clicked(){self.old_layout=self.layout;self.prev=self.d;self.d=*a;self.msg=format!("설계안 {} 적용",i+1);}}
  ui.separator();ui.strong("OpenAI 직접 연결");
@@ -694,9 +862,17 @@ ui.separator();
  });});
         }
         CentralPanel::default()
-            .frame(Frame::new().fill(rgb(251, 252, 254)))
+            .frame(Frame::new().fill(rgb(251, 252, 254)).inner_margin(
+                if matches!(self.view, 0 | 2 | 4 | 11) {
+                    0
+                } else {
+                    10
+                },
+            ))
             .show(ctx, |ui| {
-                if self.view == 10 {
+                if self.view == 11 {
+                    self.flow(ui)
+                } else if self.view == 10 {
                     self.data_ui(ui)
                 } else if self.view == 9 {
                     self.elec.show(ui, self.d, &mut self.fit, &mut self.key)
@@ -789,6 +965,34 @@ fn solve(d: D, beam: fn(D, f32, f32) -> f32) -> (f32, Vec<f32>) {
     }
     (km as f32, curve)
 }
+fn imo_criteria(km: f32, kg: f32, gz: &[f32]) -> [(&'static str, f32, f32, &'static str, bool); 6] {
+    let step = 5f32.to_radians();
+    let area = |a: usize, b: usize| -> f32 {
+        (a..b)
+            .map(|i| 0.5 * (gz[i].max(0.) + gz[i + 1].max(0.)) * step)
+            .sum()
+    };
+    let gm = km - kg;
+    let a30 = area(0, 6);
+    let a40 = area(0, 8);
+    let a3040 = area(6, 8);
+    let (peak_i, peak_v) = gz
+        .iter()
+        .copied()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap_or((0, 0.));
+    let peak_deg = peak_i as f32 * 5.;
+    let gz30 = gz.get(6).copied().unwrap_or(0.);
+    [
+        ("초기 GM", gm, 0.15, "m", gm >= 0.15),
+        ("GZ (30°)", gz30, 0.20, "m", gz30 >= 0.20),
+        ("최대 GZ 각도", peak_deg, 25.0, "°", peak_deg >= 25.0 && peak_v > 0.),
+        ("면적 0~30°", a30, 0.055, "m·rad", a30 >= 0.055),
+        ("면적 0~40°", a40, 0.090, "m·rad", a40 >= 0.090),
+        ("면적 30~40°", a3040, 0.030, "m·rad", a3040 >= 0.030),
+    ]
+}
 impl Studio {
     fn stability_ui(&mut self, ui: &mut Ui) {
         if self.cached != self.d {
@@ -796,9 +1000,17 @@ impl Studio {
             self.cached = self.d;
         }
         let (km, arms) = &self.results;
-        ui.add_space(14.);
-        ui.horizontal(|ui| {
-            ui.heading("  횡복원성   /   GZ");
+        let km = *km;
+        let gz: Vec<_> = arms
+            .iter()
+            .enumerate()
+            .map(|(i, a)| a - self.kg * (i as f32 * 5.).to_radians().sin())
+            .collect();
+        let criteria = imo_criteria(km, self.kg, &gz);
+        let pass_all = criteria.iter().all(|c| c.4);
+        ui.add_space(6.);
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("  횡복원성   /   GZ · IMO IS Code");
             ui.label("무게중심 KG");
             ui.add(
                 DragValue::new(&mut self.kg)
@@ -807,15 +1019,58 @@ impl Studio {
                     .suffix(" m"),
             );
             ui.label(format!("KM {km:.2} m    GM {:+.2} m", km - self.kg));
+            ui.separator();
+            let badge_col = if pass_all { rgb(14, 146, 98) } else { rgb(206, 56, 44) };
+            ui.colored_label(
+                badge_col,
+                if pass_all {
+                    "● IMO A.749 기준 만족 (개념 검토)"
+                } else {
+                    "▲ IMO A.749 일부 미달"
+                },
+            );
+            if ui
+                .button("실선 비교  /  Golden Ray")
+                .clicked()
+            {
+                let d = golden_ray();
+                let (k, a) = stability(d);
+                self.comparison = Some((d, k - 18.2, a));
+            }
         });
-        let gz: Vec<_> = arms
-            .iter()
-            .enumerate()
-            .map(|(i, a)| a - self.kg * (i as f32 * 5.).to_radians().sin())
-            .collect();
-        let max = gz.iter().copied().fold(0.1, f32::max);
+        ui.add_space(4.);
+        ui.columns(6, |cols| {
+            for (u, (name, val, req, unit, ok)) in cols.iter_mut().zip(criteria) {
+                let bg = if ok { rgb(233, 248, 242) } else { rgb(253, 236, 235) };
+                let fg = if ok { rgb(10, 124, 83) } else { rgb(186, 42, 34) };
+                Frame::new()
+                    .fill(bg)
+                    .corner_radius(5.)
+                    .inner_margin(Margin::symmetric(8, 5))
+                    .show(u, |ui| {
+                        ui.set_width((ui.available_width() - 2.).max(60.));
+                        ui.label(RichText::new(name).size(11.5).color(rgb(70, 88, 108)));
+                        ui.label(
+                            RichText::new(format!("{val:.3} {unit}"))
+                                .size(14.)
+                                .strong()
+                                .color(fg),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "기준 ≥ {req} · {}",
+                                if ok { "적합" } else { "미달" }
+                            ))
+                            .size(11.)
+                            .color(fg),
+                        );
+                    });
+            }
+        });
+        ui.add_space(4.);
+        let max = gz.iter().copied().fold(0.25, f32::max);
         let min = gz.iter().copied().fold(-0.1, f32::min);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 Slider::new(&mut self.angle, 0..=18)
                     .custom_formatter(|x, _| format!("{}°", x * 5.))
@@ -826,25 +1081,17 @@ impl Studio {
                 gz[self.angle],
                 gz[self.angle] * mass(self.d) * 9.80665
             ));
+            ui.small("밀폐 선체 · 트림 고정 · 자유수면 제외 (개념 검토용)");
         });
-        ui.label("   KG 기본값 8 m는 예시입니다. 밀폐 선체 · 중심선상 무게중심 · 트림 고정 · 침수 및 자유수면 효과 제외");
-        if ui
-            .button("실선 비교  /  Golden Ray · LOADCOM 공개 결과")
-            .clicked()
-        {
-            let d = golden_ray();
-            let (k, a) = stability(d);
-            self.comparison = Some((d, k - 18.2, a));
-        }
         if let Some((d, gm, a)) = &self.comparison {
             let mut open = true;
-            Window::new("실선 비교   /   Golden Ray").open(&mut open).default_width(510.).show(ui.ctx(),|ui|{
+            Window::new(format!("{APP_NAME}   /   실선 비교 · Golden Ray")).open(&mut open).default_width(510.).show(ui.ctx(),|ui|{
  ui.strong("브런즈윅 출항 조건 · 현재 편집 선박과 별도 계산");
  ui.label("수선간장 188.70 m · 폭 35.40 m · 깊이 36.25 m · 흘수 9.40 m");
  ui.label(format!("KG 18.20 m (미 해안경비대 추정) · 배수량 34,609 t에 맞춘 충실도 {:.4}",d[4]));
  ui.separator();
  Grid::new("benchmark").striped(true).spacing([22.,9.]).show(ui,|ui|{
- for t in ["항목","앱 근사값","공개 결과","차이 (앱 − 공개)"]{ui.strong(t);}ui.end_row();
+ for t in ["항목","ShipCAD.AI 근사값","공개 결과","차이 (ShipCAD.AI − 공개)"]{ui.strong(t);}ui.end_row();
  for (name,v,b) in [("GM · LOADCOM",*gm,1.81),("GM · 미 해안경비대",*gm,1.76),("GZ 30° · LOADCOM",a[6]-9.1,-0.03)]{
  ui.label(name);ui.label(format!("{v:.2} m"));ui.label(format!("{b:.2} m"));ui.colored_label(Color32::DARK_RED,format!("{:+.2} m",v-b));ui.end_row();
  }
@@ -870,7 +1117,7 @@ impl Studio {
             }
         }
         let (_, p) = ui.allocate_painter(ui.available_size(), Sense::hover());
-        let r = p.clip_rect().shrink2(vec2(65., 45.));
+        let r = p.clip_rect().shrink2(vec2(65., 38.));
         let q = |i: usize, v: f32| {
             pos2(
                 r.left() + r.width() * i as f32 / 18.,
@@ -886,6 +1133,45 @@ impl Studio {
             line(&p, q(i, min), q(i, max), Color32::LIGHT_GRAY);
             label(&p, q(i, min) + vec2(-6., 8.), format!("{}°", i * 5));
         }
+        // Shaded area under GZ curve (0..30 blue-green, 30..40 purple-tint like reference)
+        for i in 0..18 {
+            if gz[i] > 0. || gz[i + 1] > 0. {
+                let col = if i < 6 {
+                    Color32::from_rgba_unmultiplied(20, 160, 118, 42)
+                } else if i < 8 {
+                    Color32::from_rgba_unmultiplied(92, 99, 206, 48)
+                } else {
+                    Color32::from_rgba_unmultiplied(40, 148, 210, 26)
+                };
+                let mut mesh = Mesh::default();
+                for pt in [
+                    q(i, 0.),
+                    q(i, gz[i].max(0.)),
+                    q(i + 1, gz[i + 1].max(0.)),
+                    q(i + 1, 0.),
+                ] {
+                    mesh.colored_vertex(pt, col);
+                }
+                mesh.add_triangle(0, 1, 2);
+                mesh.add_triangle(0, 2, 3);
+                p.add(mesh);
+            }
+        }
+        // Initial GM tangent line from 0° to 57.3° (1 rad)
+        let gm = km - self.kg;
+        if gm > 0. {
+            let top_deg = (max / gm).min(1.0).to_degrees();
+            let top_x = r.left() + r.width() * (top_deg / 90.);
+            let top_y = r.bottom() - r.height() * ((gm * top_deg.to_radians()) - min) / (max - min);
+            p.line_segment([q(0, 0.), pos2(top_x, top_y)], (1.5, rgb(214, 58, 52)));
+            p.text(
+                pos2(top_x + 4., top_y + 2.),
+                Align2::LEFT_TOP,
+                format!("GM = {gm:.2} m"),
+                FontId::proportional(11.5),
+                rgb(214, 58, 52),
+            );
+        }
         line(&p, q(0, 0.), q(18, 0.), NAVY);
         for i in 1..=18 {
             p.line_segment(
@@ -898,6 +1184,17 @@ impl Studio {
                         rgb(12, 146, 99)
                     },
                 ),
+            );
+        }
+        if let Some((peak_i, peak_v)) = gz.iter().copied().enumerate().max_by(|a, b| a.1.total_cmp(&b.1)) {
+            let pt = q(peak_i, peak_v);
+            p.circle_stroke(pt, 6., (2., rgb(12, 146, 99)));
+            p.text(
+                pt - vec2(0., 10.),
+                Align2::CENTER_BOTTOM,
+                format!("Max GZ {:.2} m ({}°)", peak_v, peak_i * 5),
+                FontId::proportional(11.5),
+                rgb(12, 118, 80),
             );
         }
         p.circle_filled(q(self.angle, gz[self.angle]), 5., NAVY);
@@ -1056,20 +1353,222 @@ const REQUEST:&str="골든레이호(IMO 9775816) 2019년 9월 8일 미국 브런
 
 원본과 사고 후 재구성 자료를 구분하고 추정 또는 누락 항목을 명시해 주시면 감사하겠습니다.";
 
+fn block_steel_weight(d: D, levels: usize, k: usize) -> f32 {
+    let n = d[5] as usize;
+    let bl = d[0] / d[5];
+    let x = (k as f32 + 0.5) / n as f32;
+    let half_b = width(d, x, 0.65).max(d[1] * 0.14);
+    let shell_area = 2. * bl * (d[2] + half_b);
+    let deck_area = levels as f32 * bl * half_b * 1.85;
+    let bhd_area = 2. * half_b * d[2];
+    // Conceptual steel weight density (0.135 t/m² equivalent plate + stiffener)
+    (shell_area * 1.15 + deck_area * 0.85 + bhd_area * 0.9) * 0.135
+}
 impl Studio {
+    fn assembly_plan(&mut self, ui: &mut Ui) {
+        let d = self.d;
+        let n = d[5] as usize;
+        let [levels, _] = self.layout;
+        let bl = d[0] / d[5];
+        let weights: Vec<f32> = (0..n).map(|k| block_steel_weight(d, levels, k)).collect();
+        let total_steel: f32 = weights.iter().sum();
+        let mid = n / 2;
+        // Erection sequence: midship keel first, radiating outward toward stern & bow
+        let mut seq: Vec<usize> = (0..n).collect();
+        seq.sort_by_key(|&k| (k.abs_diff(mid), k));
+        let mut order_of = vec![0usize; n];
+        for (step, &k) in seq.iter().enumerate() {
+            order_of[k] = step + 1;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!(
+                "총 블록 {}개   ·   추정 선각 강재 중량 {:.0} t   ·   블록당 평균 {:.0} t",
+                n,
+                total_steel,
+                total_steel / n as f32
+            ));
+            if ui.button("블록표 복사").clicked() {
+                let mut t = "블록\t조립순서\t길이(m)\t추정중량(t)\t공정주차\n".to_string();
+                for k in 0..n {
+                    t += &format!(
+                        "B-{:02}\t#{}\t{:.2}\t{:.1}\tW{}~W{}\n",
+                        k + 1,
+                        order_of[k],
+                        bl,
+                        weights[k],
+                        order_of[k],
+                        order_of[k] + 2
+                    );
+                }
+                ui.ctx().copy_text(t);
+                self.msg = "조립 블록표를 복사했습니다".into();
+            }
+        });
+        // Top half: 3D color-coded multi-block hull view
+        let palette = [
+            rgb(44, 165, 141),
+            rgb(56, 134, 212),
+            rgb(232, 151, 49),
+            rgb(144, 102, 204),
+            rgb(214, 88, 92),
+            rgb(84, 178, 96),
+        ];
+        let (res, p) = ui.allocate_painter(
+            vec2(ui.available_width(), (ui.available_height() * 0.52).max(170.)),
+            Sense::click_and_drag(),
+        );
+        if res.dragged() {
+            self.yaw += res.drag_delta().x * 0.008;
+            self.pitch = (self.pitch + res.drag_delta().y * 0.007).clamp(-1.45, 1.55);
+        }
+        if res.hovered() {
+            self.zoom =
+                (self.zoom * ui.input(|i| (i.smooth_scroll_delta.y * 0.003).exp())).clamp(0.35, 5.);
+        }
+        let r = res.rect;
+        p.rect_filled(r, 4., rgb(53, 62, 73));
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        let scale = self.zoom
+            * (r.width() * 0.82 / (d[0] * cy.abs() + d[1] * sy.abs())).min(
+                r.height() * 0.78 / ((d[0] * sy.abs() + d[1] * cy.abs()) * sp.abs() + d[2] * cp),
+            );
+        let project = |x: f32, y: f32, z: f32| {
+            let a = (x - 0.5) * d[0];
+            r.center()
+                + vec2(
+                    a * cy + y * sy,
+                    (-a * sy + y * cy) * sp - (z - 0.5) * d[2] * cp,
+                ) * scale
+        };
+        let pt = |x: f32, u: f32| {
+            let z = u.abs().powi(2);
+            project(x, width(d, x, z) * u.signum(), z)
+        };
+        let mut faces = vec![];
+        for i in 0..84 {
+            let x = i as f32 / 84.;
+            let b = x + 1. / 84.;
+            let k = ((x * n as f32) as usize).min(n - 1);
+            let base = if self.block == k + 1 {
+                rgb(255, 212, 74)
+            } else {
+                palette[k % palette.len()]
+            };
+            for j in -10..10 {
+                let u = j as f32 / 10.;
+                let v = u + 1. / 10.;
+                let shade = 0.72 + 0.28 * (((u + v) * 0.5).abs() * PI * 0.6).sin();
+                faces.push((
+                    -(x - 0.5) * d[0] * sy
+                        + width(d, x, u * u) * u.signum() * cy
+                        + (u * u) * d[2] * sp,
+                    vec![pt(x, u), pt(b, u), pt(b, v), pt(x, v)],
+                    base.gamma_multiply(shade),
+                ));
+            }
+        }
+        faces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, f, c) in faces {
+            let mut mesh = Mesh::default();
+            for v in f {
+                mesh.colored_vertex(v, c);
+            }
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            p.add(mesh);
+        }
+        for k in 0..=n {
+            let x = k as f32 / n as f32;
+            let ring: Vec<_> = (-18..=18).map(|j| pt(x, j as f32 / 18.)).collect();
+            p.add(Shape::line(ring, (1.4, Color32::WHITE)));
+        }
+        for k in 0..n {
+            let cx = (k as f32 + 0.5) / n as f32;
+            let pos = project(cx, 0., 1.06);
+            let tag = format!("B-{:02} · {:.0}t", k + 1, weights[k]);
+            let box_rect = Rect::from_center_size(pos, vec2(74., 20.));
+            p.rect_filled(box_rect, 4., Color32::from_rgba_unmultiplied(18, 32, 48, 205));
+            p.text(
+                pos,
+                Align2::CENTER_CENTER,
+                tag,
+                FontId::proportional(11.),
+                Color32::WHITE,
+            );
+            if res.clicked() && res.interact_pointer_pos().is_some_and(|q| box_rect.contains(q)) {
+                self.block = k + 1;
+            }
+        }
+        p.text(
+            r.min + vec2(12., 10.),
+            Align2::LEFT_TOP,
+            "ASSEMBLY PLANNING   /   블록 분할 · 탑재 순서",
+            FontId::monospace(12.5),
+            Color32::WHITE,
+        );
+        ui.add_space(6.);
+        // Bottom half: Erection Gantt timeline & block list
+        ScrollArea::vertical().show(ui, |ui| {
+            let total_weeks = (n + 3) as f32;
+            for k in 0..n {
+                ui.horizontal(|ui| {
+                    let sel = self.block == k + 1;
+                    if ui
+                        .selectable_label(
+                            sel,
+                            format!(
+                                "B-{:02}  (#{}탑재 · {:.0} t)",
+                                k + 1,
+                                order_of[k],
+                                weights[k]
+                            ),
+                        )
+                        .clicked()
+                    {
+                        self.block = k + 1;
+                    }
+                    let (bar_res, bp) =
+                        ui.allocate_painter(vec2(ui.available_width().max(160.), 20.), Sense::hover());
+                    let br = bar_res.rect;
+                    bp.rect_filled(br, 3., rgb(235, 241, 247));
+                    let start = (order_of[k] - 1) as f32 / total_weeks;
+                    let end = (order_of[k] + 2) as f32 / total_weeks;
+                    let seg = Rect::from_min_max(
+                        pos2(br.left() + br.width() * start, br.top() + 2.),
+                        pos2(br.left() + br.width() * end, br.bottom() - 2.),
+                    );
+                    bp.rect_filled(seg, 3., palette[k % palette.len()]);
+                    bp.text(
+                        seg.center(),
+                        Align2::CENTER_CENTER,
+                        format!("W{}–W{}", order_of[k], order_of[k] + 2),
+                        FontId::proportional(11.),
+                        Color32::WHITE,
+                    );
+                });
+            }
+        });
+    }
     fn structure(&mut self, ui: &mut Ui) {
         let n = self.d[5] as usize;
         self.block = self.block.min(n).max(1);
         ui.horizontal_wrapped(|ui| {
+            for (i, t) in ["3D 블록 구조", "조립 블록 계획"].iter().enumerate() {
+                ui.selectable_value(&mut self.struct_tab, i, *t);
+            }
+            ui.separator();
             ui.label("블록");
             ui.add(DragValue::new(&mut self.block).range(1..=n));
             ui.label("갑판 수");
             ui.add(DragValue::new(&mut self.layout[0]).range(1..=6));
             ui.label("프레임 간격 수");
             ui.add(DragValue::new(&mut self.layout[1]).range(2..=24));
-            ui.checkbox(&mut self.shell, "외판");
-            ui.checkbox(&mut self.decks, "갑판");
-            ui.checkbox(&mut self.posts, "기둥");
+            if self.struct_tab == 0 {
+                ui.checkbox(&mut self.shell, "외판");
+                ui.checkbox(&mut self.decks, "갑판");
+                ui.checkbox(&mut self.posts, "기둥");
+            }
             if ui.button("선체 종강도").clicked() {
                 self.global.open = true;
             }
@@ -1091,6 +1590,10 @@ impl Studio {
         let l = d[0] / d[5];
         self.global.show(ui.ctx(), d);
         self.beam.show(ui.ctx(), (l / bays as f32) as f64);
+        if self.struct_tab == 1 {
+            self.assembly_plan(ui);
+            return;
+        }
         ui.label(format!("  B-{:02}    길이 {:.2} m    층고 {:.2} m    프레임 간격 {:.2} m    |    개념 배치 · 선급 판정 보류",self.block,l,d[2]/levels as f32,l/bays as f32));
         let (res, p) = ui.allocate_painter(ui.available_size(), Sense::drag());
         if res.dragged() {
@@ -1463,4 +1966,80 @@ fn request(key: String, body: serde_json::Value) -> Result<serde_json::Value, St
         return Err(format!("API 오류 · {}", v["error"]["code"]));
     }
     Ok(v)
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+    #[test]
+    fn brand_name_is_unified() {
+        assert_eq!(APP_NAME, "ShipCAD.AI");
+        assert_eq!(env!("CARGO_PKG_NAME"), "shipcad-ai");
+    }
+    #[test]
+    fn ship_presets_are_valid_and_distinct() {
+        let ctx = Context::default();
+        let mut app = Studio::new(&ctx, None);
+        for (i, p) in PRESETS.iter().enumerate() {
+            assert!((0..6).all(|k| (MIN[k]..=MAX[k]).contains(&p.d[k])), "{}", p.name);
+            assert!(p.d[3] <= p.d[2], "{}", p.name);
+            assert_eq!(p.d[5].fract(), 0., "{}", p.name);
+            assert!((1..=6).contains(&p.layout[0]), "{}", p.name);
+            assert!((2..=24).contains(&p.layout[1]), "{}", p.name);
+            assert!((0.1..=5.).contains(&p.density), "{}", p.name);
+            assert!((0.0..=100.).contains(&p.fill), "{}", p.name);
+            let m = mass(p.d);
+            let cb = m / 1.025 / p.d[0] / p.d[1] / p.d[3];
+            let (km, gz) = stability(p.d);
+            let gm = km - p.kg;
+            assert!(m > 1000. && m.is_finite(), "{} mass={m}", p.name);
+            assert!((0.55..=0.92).contains(&cb), "{} cb={cb}", p.name);
+            assert!(gm > 0.5, "{} km={km} kg={} gm={gm}", p.name, p.kg);
+            assert!(gz.iter().all(|v| v.is_finite()), "{}", p.name);
+            app.apply_preset(i);
+            assert_eq!(app.d, p.d);
+            assert_eq!(app.layout, p.layout);
+            assert_eq!(app.vessel_label(), p.name);
+        }
+    }
+    #[test]
+    fn desktop_pages_render() {
+        let ctx = Context::default();
+        let mut app = Studio::new(&ctx, None);
+        for size in [vec2(940., 640.), vec2(1340., 840.)] {
+            for view in 0..MODES.len() {
+                app.view = view;
+                let output = ctx.run(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ctx| app.draw(ctx),
+                );
+                assert!(output.shapes.len() > 30, "{}", MODES[view]);
+                assert_eq!(app.view, view);
+            }
+        }
+        // Verify new sub-views: assembly planning & IMO criteria & block weights
+        app.view = 6;
+        app.struct_tab = 1;
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1340., 840.))),
+                ..Default::default()
+            },
+            |ctx| app.draw(ctx),
+        );
+        assert!(out.shapes.len() > 30, "assembly_plan");
+        let (km, arms) = stability(INIT);
+        let gz: Vec<_> = arms
+            .iter()
+            .enumerate()
+            .map(|(i, a)| a - 8. * (i as f32 * 5.).to_radians().sin())
+            .collect();
+        let crit = imo_criteria(km, 8., &gz);
+        assert!(crit.iter().all(|c| c.4), "default hull should pass IMO IS criteria");
+        let w_total: f32 = (0..7).map(|k| block_steel_weight(INIT, 4, k)).sum();
+        assert!(w_total > 1000. && w_total.is_finite());
+    }
 }

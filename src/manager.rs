@@ -154,7 +154,7 @@ impl Studio {
         let green = rgb(0, 132, 119);
         ui.add_space(6.);
         ui.horizontal_wrapped(|ui| {
-            ui.heading("  설계 데이터 관리");
+            ui.heading(format!("  {APP_NAME}   /   설계 데이터 관리"));
             ui.separator();
             for (i, t) in ["통합 목록", "버전 이력", "AI 자동 관리", "통합 시험"]
                 .iter()
@@ -367,7 +367,7 @@ impl Studio {
                         .map(|e| diff(&s, &e.1))
                         .unwrap_or("최초".into());
                     let prompt = format!(
-                        "한국어 선박 데이터 관리자. JSON 배열 [버전 제목 문자열, 우선순위별 조치 설명 문자열, 펌프 길이 동기화 여부 boolean, 모선 부하 균등배분 여부 boolean]만 반환. 실제 승인 판정 금지. 변경 분야 {change}, 검사 {result:?}, 모선 kW {loads:?}, 선체·구조·충전율·밀도·장비·DN·경로·회로: {s:?}"
+                        "{APP_NAME} 한국어 선박 데이터 관리자. JSON 배열 [버전 제목 문자열, 우선순위별 조치 설명 문자열, 펌프 길이 동기화 여부 boolean, 모선 부하 균등배분 여부 boolean]만 반환. 실제 승인 판정 금지. 변경 분야 {change}, 검사 {result:?}, 모선 kW {loads:?}, 선체·구조·충전율·밀도·장비·DN·경로·회로: {s:?}"
                     );
                     let (tx, rx) = std::sync::mpsc::channel();
                     m.pending = Some((s.clone(), rx));

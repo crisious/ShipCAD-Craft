@@ -72,7 +72,7 @@ impl Studio {
             return;
         }
         let mut open = true;
-        Window::new("에이전트 통합 검토").open(&mut open).default_width(490.).show(ctx,|ui|{
+        Window::new(format!("{APP_NAME}   /   에이전트 통합 검토")).open(&mut open).default_width(490.).show(ctx,|ui|{
 let eq=self.fit.equipment();
 ui.strong("현재 설계 · 첫 분전반에서 펌프까지 수평 거리");
 match check(self.d,&eq,&self.elec.rows){Ok(())=>{ui.label("장비 간격과 펌프 태그·길이 일치");},Err(e)=>{ui.colored_label(Color32::DARK_RED,e);}}
