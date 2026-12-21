@@ -222,7 +222,7 @@ impl Panel {
     pub fn show(&mut self, ui: &mut Ui, d: D, fit: &mut outfit::Fit, key: &mut String) {
         let mut imported = self.initialize(d, fit);
         ui.horizontal_wrapped(|ui| {
-            for (i, t) in ["전력 단선도", "계장 루프", "케이블 목록"]
+            for (i, t) in ["전력 단선도", "계장 루프", "케이블 목록", "P&ID 계통도", "엔지니어링 시트"]
                 .iter()
                 .enumerate()
             {
@@ -291,6 +291,124 @@ if ui.button("제안 적용").clicked(){let r=self.proposal.take().unwrap();self
                 if max_vd > 5. { "(5% 초과)" } else { "(적합)" }
             ),
         );
+        if self.mode == 3 {
+            let eq = fit.equipment();
+            let (_, p) = ui.allocate_painter(ui.available_size(), Sense::hover());
+            let r = p.clip_rect().shrink(14.);
+            p.rect_filled(r, 4., Color32::WHITE);
+            p.rect_stroke(r, 4., (1.2, NAVY), StrokeKind::Inside);
+            p.text(
+                r.min + vec2(14., 10.),
+                Align2::LEFT_TOP,
+                format!("P&ID PROCESS SCHEMATIC   /   DN{} COOLING & BILGE SYSTEM", fit.dn.max(100)),
+                FontId::monospace(12.),
+                NAVY,
+            );
+            let proc_eq: Vec<(usize, [f32; 3])> = eq.iter().copied().enumerate().filter(|(_, a)| a[0] != 3.).collect();
+            let count = proc_eq.len().max(1);
+            let mid_y = r.center().y + 12.;
+            let mut prev_pos = None;
+            for (idx, (orig_i, a)) in proc_eq.iter().enumerate() {
+                let x = r.left() + 62. + (r.width() - 124.) * idx as f32 / (count.saturating_sub(1).max(1)) as f32;
+                let pos = pos2(x, mid_y);
+                if let Some(pp) = prev_pos {
+                    p.line_segment([pp, pos], (2.2, rgb(22, 114, 198)));
+                    let mx = (pp.x + pos.x) * 0.5;
+                    p.text(pos2(mx, mid_y - 12.), Align2::CENTER_BOTTOM, format!("L-{:02}-DN{}", idx, fit.dn.max(100)), FontId::monospace(10.), rgb(22, 114, 198));
+                }
+                prev_pos = Some(pos);
+                let k = a[0] as usize;
+                let t = outfit::tag(*orig_i, *a);
+                match k {
+                    0 => {
+                        let b = Rect::from_center_size(pos, vec2(44., 66.));
+                        p.rect(b, 8., rgb(252, 244, 224), (1.8, rgb(186, 122, 16)), StrokeKind::Middle);
+                        // Level transmitter bubble LT
+                        let inst = pos - vec2(0., 58.);
+                        p.line_segment([pos - vec2(0., 33.), inst + vec2(0., 14.)], (1.2, NAVY));
+                        p.circle(inst, 14., Color32::WHITE, (1.3, NAVY));
+                        p.text(inst, Align2::CENTER_CENTER, format!("LT\n{:02}", idx + 1), FontId::monospace(9.5), NAVY);
+                    }
+                    1 => {
+                        p.circle(pos, 20., rgb(232, 243, 255), (1.8, rgb(24, 94, 178)));
+                        p.text(pos, Align2::CENTER_CENTER, "P", FontId::proportional(14.), rgb(24, 94, 178));
+                        // Pressure transmitter bubble PT
+                        let inst = pos - vec2(0., 52.);
+                        p.line_segment([pos - vec2(0., 20.), inst + vec2(0., 14.)], (1.2, rgb(14, 134, 96)));
+                        p.circle(inst, 14., Color32::WHITE, (1.3, rgb(14, 134, 96)));
+                        p.text(inst, Align2::CENTER_CENTER, format!("PT\n{:02}", idx + 1), FontId::monospace(9.5), rgb(14, 134, 96));
+                    }
+                    _ => {
+                        // Valve bowtie symbol
+                        p.add(Shape::line(
+                            vec![pos + vec2(-14., -11.), pos + vec2(14., 11.), pos + vec2(14., -11.), pos + vec2(-14., 11.), pos + vec2(-14., -11.)],
+                            (1.6, rgb(16, 142, 76)),
+                        ));
+                        let inst = pos - vec2(0., 46.);
+                        p.line_segment([pos - vec2(0., 6.), inst + vec2(0., 14.)], (1.2, rgb(118, 72, 184)));
+                        p.circle(inst, 14., Color32::WHITE, (1.3, rgb(118, 72, 184)));
+                        p.text(inst, Align2::CENTER_CENTER, format!("FT\n{:02}", idx + 1), FontId::monospace(9.5), rgb(118, 72, 184));
+                    }
+                }
+                p.text(pos + vec2(0., 42.), Align2::CENTER_TOP, t, FontId::monospace(11.), NAVY);
+            }
+            p.text(
+                r.left_bottom() + vec2(14., -12.),
+                Align2::LEFT_BOTTOM,
+                "3D 의장 모델 자동 연계 · 계기 루프(LT/PT/FT) 및 440V 모터 회로 연동",
+                FontId::proportional(11.5),
+                rgb(86, 106, 128),
+            );
+            return;
+        }
+        if self.mode == 4 {
+            let eq = fit.equipment();
+            let mut ds = "태그\t분야\t품목/계통\t설계 사양\t연계 상태\n".to_owned();
+            for (i, &a) in eq.iter().enumerate() {
+                let kind = ["탱크", "펌프", "밸브", "분전반"][a[0] as usize];
+                let spec = match a[0] as usize {
+                    0 => format!("용량 {:.1} m³ · 1.0 bar", d[1] * 0.6),
+                    1 => format!("유량 {:.0} m³/h · DN{}", fit.dn.max(100) as f32 * 0.8, fit.dn.max(100)),
+                    2 => format!("게이트 밸브 · DN{}", fit.dn.max(100)),
+                    _ => "440V 3Ph 60Hz IP44".into(),
+                };
+                ds += &format!("{}\t의장\t{kind}\t{spec}\t3D·P&ID 연계\n", outfit::tag(i, a));
+            }
+            for (i, (n, kw, m, b, s)) in self.rows.iter().enumerate() {
+                let (amps, cable, vd, mccb) = circuit_calc(*kw, *m);
+                ds += &format!(
+                    "{n}\t전장·계장\tMSB-{} ({}-{:02})\t{kw:.1} kW · {amps:.1} A · 3C×{cable}mm² · {mccb}A (Vd {vd:.2}%)\t{}\n",
+                    b + 1,
+                    IO[*s],
+                    i + 1,
+                    if vd > 5. { "전압강하 점검" } else { "적합" }
+                );
+            }
+            ui.horizontal(|ui| {
+                ui.strong("엔지니어링 통합 데이터시트  /  ENGINEERING DATASHEET");
+                if ui.button("데이터시트 복사").clicked() {
+                    ui.ctx().copy_text(ds.clone());
+                }
+            });
+            ScrollArea::both().show(ui, |ui| {
+                Grid::new("datasheet")
+                    .striped(true)
+                    .spacing([20., 6.])
+                    .show(ui, |ui| {
+                        for (ri, line_txt) in ds.lines().enumerate() {
+                            for col in line_txt.split('\t') {
+                                if ri == 0 {
+                                    ui.strong(col);
+                                } else {
+                                    ui.label(col);
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+            return;
+        }
         if self.mode != 2 {
             self.show_graph(ui);
         }
@@ -366,5 +484,13 @@ impl Panel {
             balance(&mut self.rows);
         }
         imported
+    }
+    pub fn sync_and_balance(&mut self, d: D, fit: &mut outfit::Fit) {
+        let mut imported = self.initialize(d, fit);
+        for (i, p) in [45., 22., 11., 7.5].into_iter().enumerate() {
+            imported.push((format!("M-{}", 201 + i), p, 12. + i as f32 * 4., 0, 0));
+        }
+        balance(&mut imported);
+        self.apply(imported);
     }
 }

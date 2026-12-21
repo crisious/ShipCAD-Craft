@@ -26,6 +26,11 @@ pub struct Manager {
     pending: Option<(Snapshot, std::sync::mpsc::Receiver<Result<Advice, String>>)>,
     advice: Option<(Snapshot, Advice)>,
 }
+impl Manager {
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+}
 fn valid(s: &Snapshot) -> bool {
     s.0.iter()
         .enumerate()
@@ -156,7 +161,7 @@ impl Studio {
         ui.horizontal_wrapped(|ui| {
             ui.heading(format!("  {APP_NAME}   /   설계 데이터 관리"));
             ui.separator();
-            for (i, t) in ["통합 목록", "버전 이력", "AI 자동 관리", "통합 시험"]
+            for (i, t) in ["통합 목록", "버전 이력", "AI 자동 관리", "통합 시험", "자재·조달 (ERM)"]
                 .iter()
                 .enumerate()
             {
@@ -220,6 +225,89 @@ impl Studio {
         });
         ui.separator();
         match self.manager.tab {
+            4 => {
+                let n = s.0[5] as usize;
+                let hull_steel: f32 = (0..n).map(|k| block_steel_weight(s.0, s.1[0], k)).sum();
+                let (pipe_len, pipe_kg, tray_len) = self.fit.summary(s.0);
+                let eq_weight_t = s.4.len() as f32 * 1.85;
+                let cable_len: f32 = s.7.iter().map(|r| r.2).sum();
+                let cable_weight_t = (cable_len * 0.0022) + (tray_len * 0.012);
+                let total_weight_t = hull_steel + eq_weight_t + pipe_kg / 1000. + cable_weight_t;
+                // Rough conceptual material budget (kUSD)
+                let hull_cost = hull_steel * 1.45;
+                let eq_cost = s.4.len() as f32 * 28.0;
+                let pipe_cost = pipe_len * 0.24;
+                let elec_cost = cable_len * 0.08 + tray_len * 0.12 + s.7.len() as f32 * 4.5;
+                let total_cost = hull_cost + eq_cost + pipe_cost + elec_cost;
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(format!(
+                        "전 선박 통합 자재·조달 (ERM / MTO)   ·   추정 자재 총중량 {:.1} t   ·   추정 조달 예산 ${:.0}k",
+                        total_weight_t, total_cost
+                    ));
+                    if ui.button("ERM 자재표 복사").clicked() {
+                        let csv_mto = format!(
+                            "분야\t품목\t수량/길이\t추정중량(t)\t추정예산(kUSD)\t상태\n선체·조립\tAH36 강판·부재 ({n}블록)\t{n} 블록\t{hull_steel:.1}\t{hull_cost:.1}\t발주 준비\n의장 장비\t탱크·펌프·밸브·분전반\t{} 대\t{eq_weight_t:.1}\t{eq_cost:.1}\t사양 확정\n의장 배관\t배관 DN{}\t{pipe_len:.1} m\t{:.2}\t{pipe_cost:.1}\t자재 집계\n전장·케이블\t전력케이블·트레이\t{cable_len:.1} m / {tray_len:.1} m\t{cable_weight_t:.2}\t{elec_cost:.1}\t물량 산출\n",
+                            s.4.len(),
+                            s.5,
+                            pipe_kg / 1000.
+                        );
+                        ui.ctx().copy_text(csv_mto);
+                        self.manager.status = "ERM 자재표를 복사했습니다".into();
+                    }
+                });
+                // Visual tag breakdown bar (inspired by picture-159 Tag Browser)
+                let counts = [
+                    ("구획", n, rgb(37, 94, 160)),
+                    ("의장", s.4.len(), green),
+                    ("전장·계장", s.7.len(), rgb(86, 90, 158)),
+                    ("블록", n, rgb(224, 138, 42)),
+                ];
+                let sum_tags: f32 = counts.iter().map(|c| c.1 as f32).sum::<f32>().max(1.);
+                let (bar_r, bp) = ui.allocate_painter(vec2(ui.available_width(), 16.), Sense::hover());
+                let mut cur_x = bar_r.rect.left();
+                for (_, cnt, col) in counts {
+                    let w = bar_r.rect.width() * cnt as f32 / sum_tags;
+                    bp.rect_filled(
+                        Rect::from_min_size(pos2(cur_x, bar_r.rect.top()), vec2(w, bar_r.rect.height())),
+                        2.,
+                        col,
+                    );
+                    cur_x += w;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for (name, cnt, col) in counts {
+                        ui.colored_label(col, format!("■ {name} {cnt}건"));
+                    }
+                });
+                ui.separator();
+                ScrollArea::vertical().show(ui, |ui| {
+                    Grid::new("erm_mto")
+                        .striped(true)
+                        .min_col_width((ui.available_width() / 6.2).max(78.))
+                        .spacing([12., 6.])
+                        .show(ui, |ui| {
+                            for h in ["분야", "품목", "수량 / 물량", "추정 중량", "추정 예산", "조달 상태"] {
+                                ui.strong(h);
+                            }
+                            ui.end_row();
+                            for (disc, item, qty, wt, cost, st) in [
+                                ("선체·조립", format!("선각 강재 ({n}개 블록)"), format!("갑판 {}층", s.1[0]), format!("{hull_steel:.1} t"), format!("${hull_cost:.0}k"), "발주 준비"),
+                                ("의장 장비", "주요 기계·장비 패키지".into(), format!("{} 대", s.4.len()), format!("{eq_weight_t:.1} t"), format!("${eq_cost:.0}k"), "사양 검토"),
+                                ("의장 배관", format!("배관 DN{} · 피팅", s.5), format!("{pipe_len:.1} m"), format!("{:.2} t", pipe_kg / 1000.), format!("${pipe_cost:.1}k"), "물량 집계"),
+                                ("케이블 트레이", "300×60 사다리형 트레이".into(), format!("{tray_len:.1} m"), format!("{:.2} t", tray_len * 0.012), format!("${:.1}k", tray_len * 0.12), "물량 집계"),
+                                ("전장·계장", "440V 전력·계장 케이블".into(), format!("{}회로 · {cable_len:.1} m", s.7.len()), format!("{:.2} t", cable_len * 0.0022), format!("${elec_cost:.1}k"), "사양 검토"),
+                            ] {
+                                ui.label(disc);
+                                ui.label(item);
+                                ui.label(qty);
+                                ui.label(wt);
+                                ui.label(cost);
+                                ui.colored_label(green, st);
+                                ui.end_row();
+                            }
+                        });
+                });
+            }
             3 => self.trials(ui),
             0 => {
                 let mut records = vec![];

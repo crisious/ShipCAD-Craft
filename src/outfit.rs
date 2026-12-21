@@ -91,7 +91,7 @@ impl Fit {
         let l = d[0] * 0.25;
         let w = d[1] * 0.8;
         ui.horizontal_wrapped(|ui| {
-            for (i, name) in ["3D 의장", "평면 배치", "계통도", "2D 도면", "자재표"]
+            for (i, name) in ["3D 의장", "평면 배치", "계통도", "2D 도면", "자재표", "배관 카탈로그"]
                 .iter()
                 .enumerate()
             {
@@ -314,6 +314,50 @@ if ui.button("제안 적용").clicked(){self.items=plan;self.active=0;self.propo
                 line(&p, pos2(tb.left(), ly - 7.), pos2(tb.right(), ly - 7.), rgb(195, 208, 222));
                 p.text(pos2(tb.left() + 8., ly), Align2::LEFT_TOP, txt, FontId::monospace(10.5), NAVY);
             }
+            return;
+        }
+        if self.mode == 5 {
+            ui.strong("배관 사양 · 카탈로그  /  PIPE CATALOGUE & SPEC");
+            ui.label("항목을 클릭하면 현재 의장 배관 DN 및 사양에 즉시 적용됩니다.");
+            ui.horizontal_wrapped(|ui| {
+                for (idx, (name, _, rho)) in SPECS.iter().enumerate() {
+                    if ui
+                        .selectable_label(self.spec == idx, format!("{name} ({rho:.0} kg/m³)"))
+                        .clicked()
+                    {
+                        self.spec = idx;
+                    }
+                }
+            });
+            ui.separator();
+            ScrollArea::vertical().show(ui, |ui| {
+                Grid::new("catalogue")
+                    .striped(true)
+                    .spacing([22., 6.])
+                    .show(ui, |ui| {
+                        for h in ["호칭경 DN", "외경 OD(mm)", "두께 t(mm)", "플랜지 등급", "단위중량(kg/m)", "적용"] {
+                            ui.strong(h);
+                        }
+                        ui.end_row();
+                        let (_, sch, _) = SPECS[self.spec];
+                        for dn in [25usize, 40, 50, 65, 80, 100, 125, 150, 200, 250, 300] {
+                            let od = dn as f32 + 6. + (dn as f32 * 0.06);
+                            let thk = (2.8 + od * 0.036) * sch;
+                            let wt = pipe_unit_weight(dn, self.spec);
+                            let flg = if self.spec == 1 { "ANSI 300#" } else { "JIS 10K / ANSI 150#" };
+                            ui.label(format!("DN {dn}"));
+                            ui.label(format!("{od:.1}"));
+                            ui.label(format!("{thk:.2}"));
+                            ui.label(flg);
+                            ui.label(format!("{wt:.2}"));
+                            let active = self.dn == dn;
+                            if ui.selectable_label(active, if active { "적용 중" } else { "선택" }).clicked() {
+                                self.dn = dn;
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
             return;
         }
         if self.mode == 4 {
@@ -611,5 +655,45 @@ impl Fit {
             self.items = automatic();
         }
         self.items.clone()
+    }
+    pub fn auto_configure(&mut self, d: D) {
+        self.items = automatic();
+        self.dn = if d[0] > 220. {
+            150
+        } else if d[0] > 140. {
+            100
+        } else {
+            65
+        };
+        self.route = false;
+    }
+    pub fn summary(&mut self, d: D) -> (f32, f32, f32) {
+        let eq = self.equipment();
+        if self.dn == 0 {
+            self.dn = 100;
+        }
+        let l = d[0] * 0.25;
+        let w = d[1] * 0.8;
+        let pt = |a: [f32; 3]| vec2(a[1] * l / 100., a[2] * w / 100.);
+        let mut pipe_len = 0.;
+        let mut tray_len = 0.;
+        let mut prev = None;
+        let db = eq.iter().find(|v| v[0] == 3.).copied();
+        for &a in &eq {
+            if a[0] != 3. {
+                if let Some(p) = prev {
+                    let v = (pt(p) - pt(a)).abs();
+                    pipe_len += v.x + v.y;
+                }
+                prev = Some(a);
+            }
+            if a[0] == 1. {
+                if let Some(b) = db {
+                    let v = (pt(b) - pt(a)).abs();
+                    tray_len += v.x + v.y;
+                }
+            }
+        }
+        (pipe_len, pipe_len * pipe_unit_weight(self.dn, self.spec), tray_len)
     }
 }

@@ -295,7 +295,7 @@ pub fn brand(ui: &mut Ui) {
 impl Studio {
     pub fn actions(&mut self, ui: &mut Ui) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if action(ui, 4, "AI 자동 설계", 122., true) {
+            if action(ui, 4, "AI 전체 설계", 122., true) {
                 self.view = 4;
                 self.search();
             }
@@ -393,24 +393,25 @@ impl Studio {
             .frame(Frame::new().fill(rgb(246, 249, 253)).inner_margin(12))
             .show(ctx, |ui| {
                 ScrollArea::vertical().show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 1.5;
+                    ui.spacing_mut().item_spacing.y = 1.0;
                     for (section, ids) in [
-                        ("초기설계  /  INITIAL", &[0, 1, 2, 3, 5, 7][..]),
-                        ("선체·조립  /  HULL & BLOCK", &[6][..]),
-                        ("의장·전장  /  OUTFIT & E&I", &[8, 9][..]),
-                        ("통합관리  /  DATA & FLOW", &[10, 11][..]),
+                        ("1. 초기설계  /  INITIAL", &[0, 1, 2, 3, 5, 7][..]),
+                        ("2. 선체·조립  /  HULL", &[6][..]),
+                        ("3. 의장·도면  /  OUTFIT", &[8][..]),
+                        ("4. 계통·전장  /  E&I · P&ID", &[9][..]),
+                        ("5. 통합·ERM  /  DATA", &[10, 11][..]),
                     ] {
-                        ui.add_space(4.);
+                        ui.add_space(3.);
                         ui.label(
                             RichText::new(format!("  {section}"))
-                                .size(11.)
+                                .size(10.5)
                                 .color(MUTED)
                                 .strong(),
                         );
-                        ui.add_space(2.);
+                        ui.add_space(1.5);
                         for &i in ids {
                             let (r, res) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 27.),
+                                vec2(ui.available_width(), 25.5),
                                 Sense::click(),
                             );
                             let sel = self.view == i;
@@ -596,7 +597,7 @@ impl Studio {
                     ui.colored_label(Color32::WHITE, &self.msg);
                     ui.separator();
                     ui.label(
-                        RichText::new("개념 설계 추정값   ·   실제 건조 및 운항 판단에 사용 금지")
+                        RichText::new("AI 기반 선박 전체 설계   ·   초기·선체·의장·전장·ERM 통합 (예비 설계용)")
                             .size(12.)
                             .color(c),
                     );
@@ -700,14 +701,14 @@ impl Studio {
                 1,
                 format!("L {:.1}  ×  B {:.1}", self.d[0], self.d[1]),
             ),
-            (6, 2, 0, format!("갑판 {}층 · 조립 블록", self.layout[0])),
+            (6, 2, 0, format!("갑판 {}층 · 조립·네스팅", self.layout[0])),
             (2, 1, 1, format!("구획 {:.0}개", self.d[5])),
-            (3, 0, 2, format!("{:.0} t", mass(self.d))),
-            (8, 3, 0, format!("장비 {}대 · 2D 도면", eq.len())),
-            (9, 3, 1, format!("{loads:.1} kW · 전압강하")),
-            (10, 3, 2, "태그 · 이력 · 통합 시험".into()),
+            (3, 0, 2, format!("{:.0} t · 저항·추진", mass(self.d))),
+            (8, 3, 0, format!("장비 {}대 · 도면·사양", eq.len())),
+            (9, 3, 1, format!("{loads:.1} kW · P&ID·시트")),
+            (10, 3, 2, "ERM 자재 · 이력 · 시험".into()),
             (1, 1, 0, "측면·반폭·정면 선도".into()),
-            (5, 1, 2, format!("IMO 복원성 · KG {:.1} m", self.kg)),
+            (5, 1, 2, format!("IMO · 손상복원성 (KG {:.1}m)", self.kg)),
             (7, 2, 1, format!("밀도 {:.2} t/m³", self.density)),
         ];
         let mut rects = vec![];

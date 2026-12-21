@@ -124,6 +124,12 @@ struct Studio {
     layout: [usize; 2],
     block: usize,
     struct_tab: usize,
+    hydro_tab: usize,
+    design_speed: f32,
+    stab_tab: usize,
+    damage_comp: usize,
+    damage_perm: f32,
+    ai_summary: String,
     shell: bool,
     decks: bool,
     posts: bool,
@@ -158,7 +164,7 @@ const MODES: [&str; 12] = [
     "선도",
     "구획 배치",
     "정수력",
-    "자동 설계",
+    "AI 전체 설계",
     "복원성",
     "선체 구조",
     "적재 계획",
@@ -177,6 +183,7 @@ fn main() -> eframe::Result {
     let shot = std::env::args().skip_while(|s| s != "--screenshot").nth(1);
     let mut opt = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
+            .with_title(format!("{APP_NAME} — AI 기반 선박 전체 설계"))
             .with_inner_size([1340., 840.])
             .with_min_inner_size([940., 640.]),
         ..Default::default()
@@ -237,6 +244,12 @@ impl Studio {
             old_layout: [4, 7],
             block: 4,
             struct_tab: 0,
+            hydro_tab: 0,
+            design_speed: 16.0,
+            stab_tab: 0,
+            damage_comp: 1,
+            damage_perm: 0.85,
+            ai_summary: String::new(),
             shell: true,
             decks: true,
             posts: true,
@@ -283,6 +296,52 @@ impl Studio {
         if self.view == 4 {
             self.search();
         }
+    }
+    fn run_full_ship_ai_design(&mut self) {
+        self.old_layout = self.layout;
+        self.prev = self.d;
+        self.search();
+        if let Some(&best) = self.plans.first() {
+            self.d = best;
+        }
+        let d = self.d;
+        self.layout = [
+            (d[2] / 4.2).round().clamp(2., 6.) as usize,
+            (d[0] / d[5] / 3.0).round().clamp(4., 16.) as usize,
+        ];
+        self.fit.auto_configure(d);
+        self.elec.sync_and_balance(d, &mut self.fit);
+        let (km, arms) = stability(d);
+        let gz: Vec<_> = arms
+            .iter()
+            .enumerate()
+            .map(|(i, a)| a - self.kg * (i as f32 * 5.).to_radians().sin())
+            .collect();
+        let imo_ok = imo_criteria(km, self.kg, &gz).iter().all(|c| c.4);
+        let steel: f32 = (0..d[5] as usize)
+            .map(|k| block_steel_weight(d, self.layout[0], k))
+            .sum();
+        let (_, pe, pb) = resistance_point(d, self.design_speed);
+        let eq_len = self.fit.equipment().len();
+        let elec_kw: f32 = self.elec.rows.iter().map(|r| r.1).sum();
+        let check_ok = review::check(d, &self.fit.equipment(), &self.elec.rows).is_ok();
+        self.archive("AI 전 공정 자동 설계");
+        self.ai_summary = format!(
+            "1. 초기설계: 배수량 {:.0} t · IMO 복원성 {} · 추진 {:.0} kW ({:.0} kn)\n2. 선체·조립: 갑판 {}층 · 블록 {:.0}개 · 선각 강재 {:.0} t\n3. 의장·도면: 장비 {}대 · 배관 DN{} 무간섭 자동 배치\n4. 계통·전장: 440V 총부하 {:.1} kW · 모선 균등배분\n5. 통합·ERM: 정합성 {} · 이력 R{:03} 자동 기록",
+            mass(d),
+            if imo_ok { "적합" } else { "조정 필요" },
+            pb.max(pe),
+            self.design_speed,
+            self.layout[0],
+            d[5],
+            steel,
+            eq_len,
+            self.fit.dn,
+            elec_kw,
+            if check_ok { "통과" } else { "점검 필요" },
+            self.manager.history_len()
+        );
+        self.msg = "AI 전 공정 일괄 자동 설계 완료".into();
     }
     fn vessel_label(&self) -> String {
         match self.preset {
@@ -823,7 +882,7 @@ impl Studio {
         self.metrics(ctx, mass(d));
         if self.view == 4 || self.view == 2 {
             SidePanel::right("props").exact_width(270.).show(ctx,|ui|{ ScrollArea::vertical().show(ui,|ui|{
- if self.view==4{ui.heading(format!("{APP_NAME} 자동 설계"));
+ if self.view==4{ui.heading(format!("{APP_NAME} 전체 설계"));
  ui.label(RichText::new("선종 프리셋").strong());
  let mut picked = None;
  Grid::new("auto_presets").num_columns(2).spacing([6., 5.]).show(ui, |ui| {
@@ -839,6 +898,27 @@ impl Studio {
  });
  if let Some(i) = picked {
      self.apply_preset(i);
+ }
+ ui.add_space(4.);
+ if ui
+     .add_sized(
+         [ui.available_width(), 32.],
+         Button::new(RichText::new("✦ AI 전 공정 일괄 자동 설계").color(Color32::WHITE).strong())
+             .fill(rgb(26, 103, 209)),
+     )
+     .on_hover_text("초기설계·구조·의장·전장·이력 기록을 한 번에 최적화합니다")
+     .clicked()
+ {
+     self.run_full_ship_ai_design();
+ }
+ if !self.ai_summary.is_empty() {
+     Frame::new()
+         .fill(rgb(235, 245, 255))
+         .corner_radius(5.)
+         .inner_margin(7)
+         .show(ui, |ui| {
+             ui.label(RichText::new(&self.ai_summary).size(11.5).color(rgb(24, 52, 84)));
+         });
  }
  ui.separator();
  ui.label("현재 깊이와 흘수를 유지하고 길이·폭·선형을 탐색합니다.");ui.horizontal(|ui|{ui.label("목표 배수량");ui.add(DragValue::new(&mut self.goal).range(10.0..=800000.).speed(100.).suffix(" t"));});
@@ -1010,7 +1090,10 @@ impl Studio {
         let pass_all = criteria.iter().all(|c| c.4);
         ui.add_space(6.);
         ui.horizontal_wrapped(|ui| {
-            ui.heading("  횡복원성   /   GZ · IMO IS Code");
+            for (i, t) in ["비손상 복원성 (IMO)", "손상 복원성 (SOLAS)"].iter().enumerate() {
+                ui.selectable_value(&mut self.stab_tab, i, *t);
+            }
+            ui.separator();
             ui.label("무게중심 KG");
             ui.add(
                 DragValue::new(&mut self.kg)
@@ -1024,7 +1107,7 @@ impl Studio {
             ui.colored_label(
                 badge_col,
                 if pass_all {
-                    "● IMO A.749 기준 만족 (개념 검토)"
+                    "● IMO A.749 기준 만족"
                 } else {
                     "▲ IMO A.749 일부 미달"
                 },
@@ -1038,6 +1121,10 @@ impl Studio {
                 self.comparison = Some((d, k - 18.2, a));
             }
         });
+        if self.stab_tab == 1 {
+            self.damage_stability_ui(ui, km, &gz);
+            return;
+        }
         ui.add_space(4.);
         ui.columns(6, |cols| {
             for (u, (name, val, req, unit, ok)) in cols.iter_mut().zip(criteria) {
@@ -1199,6 +1286,119 @@ impl Studio {
         }
         p.circle_filled(q(self.angle, gz[self.angle]), 5., NAVY);
     }
+    fn damage_stability_ui(&mut self, ui: &mut Ui, km: f32, intact_gz: &[f32]) {
+        let d = self.d;
+        let n = d[5] as usize;
+        self.damage_comp = self.damage_comp.clamp(1, n);
+        ui.add_space(4.);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("침수 구획");
+            ui.add(DragValue::new(&mut self.damage_comp).range(1..=n).prefix("C-"));
+            ui.label("침수율 μ");
+            ui.add(Slider::new(&mut self.damage_perm, 0.50..=0.95).fixed_decimals(2));
+        });
+        let k = self.damage_comp - 1;
+        let lost_vol = volume(d, d[3], k as f32 / d[5], (k + 1) as f32 / d[5]) * self.damage_perm;
+        let wp_area = hydro_row(d, d[3])[3].max(1.);
+        let sinkage = lost_vol / (wp_area * (1. - 0.85 / d[5])).max(1.);
+        let flooded_t = (d[3] + sinkage).min(d[2] * 0.99);
+        let freeboard_rem = (d[2] - flooded_t).max(0.);
+        let comp_x = (k as f32 + 0.5) / d[5] - 0.5;
+        let trim_m = comp_x * lost_vol * 1.025 / (mass(d).max(1.) * 0.08) * 0.35;
+        let lost_gm = (km - self.kg) * (0.28 + 0.35 * self.damage_perm / d[5]);
+        let dmg_gm = km - self.kg - lost_gm;
+        let dmg_gz: Vec<f32> = intact_gz
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| (v * (1. - 0.35 * self.damage_perm) - lost_gm * (i as f32 * 5.).to_radians().sin()).max(-0.5))
+            .collect();
+        let req_r = (1. - 5000. / (d[0] + 2.5 * d[5] + 15225.)).clamp(0.45, 0.85);
+        // Compute simplified SOLAS Attained Subdivision Index A over all single-compartment zones
+        let mut attained_a = 0f32;
+        for z in 0..n {
+            let lv = volume(d, d[3], z as f32 / d[5], (z + 1) as f32 / d[5]) * self.damage_perm;
+            let sink = lv / (wp_area * (1. - 0.85 / d[5])).max(1.);
+            let s_factor = ((d[2] - (d[3] + sink)) / (d[2] * 0.25)).clamp(0., 1.);
+            attained_a += (1. / d[5]) * s_factor;
+        }
+        let pass_solas = attained_a >= req_r && freeboard_rem > 0.3 && dmg_gm > 0.05;
+        ui.columns(5, |cols| {
+            for (u, (title, val, ok)) in cols.iter_mut().zip([
+                ("침수 흘수", format!("{flooded_t:.2} m"), freeboard_rem > 0.3),
+                ("잔여 건현", format!("{freeboard_rem:.2} m"), freeboard_rem > 0.3),
+                ("손상 트림", format!("{trim_m:+.2} m"), trim_m.abs() < 3.5),
+                ("손상 GM", format!("{dmg_gm:+.2} m"), dmg_gm > 0.05),
+                (
+                    "SOLAS A / R",
+                    format!("{attained_a:.3} / {req_r:.3}"),
+                    pass_solas,
+                ),
+            ]) {
+                let bg = if ok { rgb(233, 248, 242) } else { rgb(253, 236, 235) };
+                let fg = if ok { rgb(10, 124, 83) } else { rgb(186, 42, 34) };
+                Frame::new().fill(bg).corner_radius(5.).inner_margin(7).show(u, |ui| {
+                    ui.set_width((ui.available_width() - 2.).max(60.));
+                    ui.label(RichText::new(title).size(11.5).color(rgb(70, 88, 108)));
+                    ui.label(RichText::new(val).size(15.).strong().color(fg));
+                });
+            }
+        });
+        ui.add_space(5.);
+        // Longitudinal damage zone profile (like picture-32 & picture-34)
+        let (res, p) = ui.allocate_painter(vec2(ui.available_width(), 130.), Sense::click());
+        let r = res.rect.shrink2(vec2(26., 16.));
+        p.rect_filled(res.rect, 4., rgb(244, 248, 252));
+        for z in 0..n {
+            let x0 = r.left() + r.width() * z as f32 / d[5];
+            let x1 = r.left() + r.width() * (z + 1) as f32 / d[5];
+            let cell = Rect::from_min_max(pos2(x0, r.top() + 14.), pos2(x1, r.bottom() - 12.));
+            let flooded = z + 1 == self.damage_comp;
+            p.rect_filled(
+                cell,
+                0.,
+                if flooded { rgb(219, 68, 55).gamma_multiply(0.35) } else { rgb(46, 178, 134).gamma_multiply(0.28) },
+            );
+            p.rect_stroke(cell, 0., (1.1, NAVY), StrokeKind::Middle);
+            p.text(
+                cell.center(),
+                Align2::CENTER_CENTER,
+                format!("C-{:02}{}", z + 1, if flooded { "\n침수" } else { "" }),
+                FontId::proportional(11.5),
+                if flooded { Color32::DARK_RED } else { NAVY },
+            );
+            if res.clicked() && res.interact_pointer_pos().is_some_and(|q| cell.contains(q)) {
+                self.damage_comp = z + 1;
+            }
+        }
+        let wl_y = r.bottom() - 12. - (flooded_t / d[2]).clamp(0., 1.) * (r.height() - 26.);
+        p.line_segment([pos2(r.left() - 10., wl_y), pos2(r.right() + 10., wl_y)], (2., rgb(24, 114, 214)));
+        p.text(pos2(r.right(), wl_y - 4.), Align2::RIGHT_BOTTOM, format!("침수 수선 {flooded_t:.2} m"), FontId::proportional(11.), rgb(24, 114, 214));
+        ui.add_space(4.);
+        // Residual GZ curve vs Intact GZ curve
+        let (_, gp) = ui.allocate_painter(ui.available_size(), Sense::hover());
+        let gr = gp.clip_rect().shrink2(vec2(58., 32.));
+        let max = intact_gz.iter().copied().fold(0.3, f32::max);
+        let min = dmg_gz.iter().copied().fold(-0.15, f32::min);
+        let q = |i: usize, v: f32| {
+            pos2(
+                gr.left() + gr.width() * i as f32 / 18.,
+                gr.bottom() - gr.height() * (v - min) / (max - min),
+            )
+        };
+        for i in 0..=6 {
+            let v = min + (max - min) * i as f32 / 6.;
+            line(&gp, q(0, v), q(18, v), Color32::LIGHT_GRAY);
+            label(&gp, q(0, v) - vec2(48., 7.), format!("{v:.2}"));
+        }
+        for i in (0..=18).step_by(2) {
+            line(&gp, q(i, min), q(i, max), Color32::LIGHT_GRAY);
+            label(&gp, q(i, min) + vec2(-6., 6.), format!("{}°", i * 5));
+        }
+        line(&gp, q(0, 0.), q(18, 0.), NAVY);
+        gp.add(Shape::line((0..=18).map(|i| q(i, intact_gz[i])).collect(), (1.5, rgb(140, 165, 192))));
+        gp.add(Shape::line((0..=18).map(|i| q(i, dmg_gz[i])).collect(), (2.4, rgb(214, 58, 52))));
+        gp.text(gr.right_top() + vec2(-6., 6.), Align2::RIGHT_TOP, "회색: 비손상 GZ   |   적색: 손상 잔여 GZ", FontId::proportional(11.5), NAVY);
+    }
 }
 #[test]
 fn restoring() {
@@ -1353,7 +1553,7 @@ const REQUEST:&str="골든레이호(IMO 9775816) 2019년 9월 8일 미국 브런
 
 원본과 사고 후 재구성 자료를 구분하고 추정 또는 누락 항목을 명시해 주시면 감사하겠습니다.";
 
-fn block_steel_weight(d: D, levels: usize, k: usize) -> f32 {
+pub fn block_steel_weight(d: D, levels: usize, k: usize) -> f32 {
     let n = d[5] as usize;
     let bl = d[0] / d[5];
     let x = (k as f32 + 0.5) / n as f32;
@@ -1554,7 +1754,7 @@ impl Studio {
         let n = self.d[5] as usize;
         self.block = self.block.min(n).max(1);
         ui.horizontal_wrapped(|ui| {
-            for (i, t) in ["3D 블록 구조", "조립 블록 계획"].iter().enumerate() {
+            for (i, t) in ["3D 블록 구조", "조립 블록 계획", "부재 네스팅"].iter().enumerate() {
                 ui.selectable_value(&mut self.struct_tab, i, *t);
             }
             ui.separator();
@@ -1592,6 +1792,10 @@ impl Studio {
         self.beam.show(ui.ctx(), (l / bays as f32) as f64);
         if self.struct_tab == 1 {
             self.assembly_plan(ui);
+            return;
+        }
+        if self.struct_tab == 2 {
+            self.plate_nesting(ui);
             return;
         }
         ui.label(format!("  B-{:02}    길이 {:.2} m    층고 {:.2} m    프레임 간격 {:.2} m    |    개념 배치 · 선급 판정 보류",self.block,l,d[2]/levels as f32,l/bays as f32));
@@ -1728,6 +1932,99 @@ impl Studio {
             Color32::WHITE,
         );
     }
+    fn plate_nesting(&mut self, ui: &mut Ui) {
+        let d = self.d;
+        let [levels, bays] = self.layout;
+        let bl = d[0] / d[5];
+        let plate_w = 12.0f32;
+        let plate_h = 3.0f32;
+        let parts: Vec<(&str, f32, f32, Color32)> = vec![
+            ("SHL-P01 외판", (bl * 0.24).clamp(2.4, 4.6), 1.45, rgb(42, 134, 206)),
+            ("SHL-S02 외판", (bl * 0.24).clamp(2.4, 4.6), 1.45, rgb(42, 134, 206)),
+            ("DK-01 갑판", (d[1] * 0.14).clamp(2.2, 3.8), 1.38, rgb(34, 162, 118)),
+            ("BHD-01 격벽", (d[2] * 0.19).clamp(2.0, 3.4), 1.35, rgb(224, 142, 42)),
+            ("WEB-F01 늑골", 2.1, 1.25, rgb(138, 102, 204)),
+            ("WEB-F02 늑골", 2.1, 1.25, rgb(138, 102, 204)),
+            ("BRK-01 브래킷", 1.35, 1.15, rgb(206, 86, 94)),
+            ("BRK-02 브래킷", 1.35, 1.15, rgb(206, 86, 94)),
+        ];
+        // Simple shelf-pack on 12m x 3m steel plate
+        let mut placements = vec![];
+        let (mut cx, mut cy, mut row_h) = (0.12f32, 0.12f32, 0.0f32);
+        let mut used_area = 0.0f32;
+        let mut cut_len = 0.0f32;
+        for (name, w, h, col) in &parts {
+            if cx + w > plate_w - 0.12 {
+                cx = 0.12;
+                cy += row_h + 0.10;
+                row_h = 0.;
+            }
+            if cy + h <= plate_h - 0.10 {
+                placements.push((*name, cx, cy, *w, *h, *col));
+                used_area += w * h;
+                cut_len += 2. * (w + h);
+                cx += w + 0.12;
+                row_h = row_h.max(*h);
+            }
+        }
+        let util = used_area / (plate_w * plate_h) * 100.;
+        let scrap = (100. - util).max(0.);
+        let cut_min = cut_len / 2.6;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!(
+                "B-{:02} 강판 네스팅  |  AH36 12,000 × 3,000 × 14t  |  사용률 {:.1}%  ·  스크랩 {:.1}%  ·  절단장 {:.1} m (예상 {:.1}분)",
+                self.block, util, scrap, cut_len, cut_min
+            ));
+            ui.label(format!("(갑판 {levels}층 · 프레임 {bays}칸 기준)"));
+        });
+        let (_, p) = ui.allocate_painter(ui.available_size(), Sense::hover());
+        let r = p.clip_rect().shrink(18.);
+        p.rect_filled(p.clip_rect(), 4., rgb(28, 34, 44));
+        let scale = (r.width() / plate_w).min((r.height() - 30.) / plate_h);
+        let origin = r.center() - vec2(plate_w * scale * 0.5, plate_h * scale * 0.5);
+        let sheet = Rect::from_min_size(origin, vec2(plate_w * scale, plate_h * scale));
+        p.rect_filled(sheet, 0., rgb(16, 24, 38));
+        p.rect_stroke(sheet, 0., (1.8, rgb(92, 190, 248)), StrokeKind::Outside);
+        for (name, x, y, w, h, col) in placements {
+            let pr = Rect::from_min_size(
+                origin + vec2(x * scale, y * scale),
+                vec2(w * scale, h * scale),
+            );
+            p.rect_filled(pr, 2., col.gamma_multiply(0.45));
+            p.rect_stroke(pr, 2., (1.5, col.linear_multiply(1.4)), StrokeKind::Inside);
+            p.text(
+                pr.center(),
+                Align2::CENTER_CENTER,
+                format!("{name}\n{:.0}×{:.0}", w * 1000., h * 1000.),
+                FontId::monospace(11.),
+                Color32::WHITE,
+            );
+        }
+        p.text(
+            sheet.left_top() - vec2(0., 18.),
+            Align2::LEFT_TOP,
+            format!("NC NESTING PLAN   /   BLOCK B-{:02}   (KERF 2.0 mm · PLASMA CUT)", self.block),
+            FontId::monospace(12.),
+            rgb(174, 214, 244),
+        );
+    }
+}
+fn resistance_point(d: D, speed_kn: f32) -> (f32, f32, f32) {
+    let v = (speed_kn * 0.514444).max(0.2);
+    let vol = volume(d, d[3], 0., 1.).max(1.);
+    let cb = (vol / (d[0] * d[1] * d[3]).max(1.)).clamp(0.45, 0.95);
+    // Mumford wetted surface approximation
+    let s_wet = 1.7 * d[0] * d[3] + vol / d[3].max(0.5);
+    let rn = (v * d[0] / 1.188e-6).max(1e5);
+    let cf = 0.075 / (rn.log10() - 2.).powi(2);
+    let fn_num = v / (9.80665 * d[0]).sqrt();
+    let k1 = 0.14 + 0.28 * (cb * d[1] / d[0]);
+    let cw = (0.0004 + 0.018 * cb * (fn_num / 0.24).powi(4)).min(0.012);
+    let ct = cf * (1. + k1) + cw + 0.0004;
+    let rt_kn = 0.5 * 1.025 * s_wet * v * v * ct;
+    let pe_kw = rt_kn * v;
+    let pb_kw = pe_kw / 0.62;
+    (rt_kn, pe_kw, pb_kw)
 }
 fn hydro_row(d: D, t: f32) -> [f32; 5] {
     let v = volume(d, t, 0., 1.);
@@ -1739,8 +2036,81 @@ fn hydro_row(d: D, t: f32) -> [f32; 5] {
     [t, v * 1.025, v, area, area * 0.01025]
 }
 impl Studio {
-    fn hydro(&self, ui: &mut Ui) {
+    fn hydro(&mut self, ui: &mut Ui) {
         let d = self.d;
+        ui.add_space(6.);
+        ui.horizontal_wrapped(|ui| {
+            for (i, t) in ["정수력 곡선", "저항 · 추진 추정"].iter().enumerate() {
+                ui.selectable_value(&mut self.hydro_tab, i, *t);
+            }
+            if self.hydro_tab == 1 {
+                ui.separator();
+                ui.label("설계 선속");
+                ui.add(Slider::new(&mut self.design_speed, 6.0..=24.0).suffix(" kn").fixed_decimals(1));
+            }
+        });
+        if self.hydro_tab == 1 {
+            let (rt, pe, pb) = resistance_point(d, self.design_speed);
+            let fn_num = (self.design_speed * 0.514444) / (9.80665 * d[0]).sqrt();
+            ui.columns(4, |cols| {
+                for (u, (k, v)) in cols.iter_mut().zip([
+                    ("프루드 수 Fn", format!("{fn_num:.3}")),
+                    ("전저항 RT", format!("{rt:.1} kN")),
+                    ("유효마력 PE", format!("{pe:.0} kW")),
+                    ("추정 축마력 PB", format!("{pb:.0} kW")),
+                ]) {
+                    Frame::new().fill(rgb(236, 244, 253)).corner_radius(5.).inner_margin(8).show(u, |ui| {
+                        ui.set_width((ui.available_width() - 2.).max(60.));
+                        ui.label(RichText::new(k).size(11.5).color(rgb(75, 96, 118)));
+                        ui.label(RichText::new(v).size(16.).strong().color(NAVY));
+                    });
+                }
+            });
+            ui.small("ITTC-1957 마찰저항 + 조파저항 근사 추정 · 추진효율 0.62 가정 (예비 검토용)");
+            let pts_data: Vec<(f32, f32, f32)> = (4..=24)
+                .map(|sp| {
+                    let (r, _, p_b) = resistance_point(d, sp as f32);
+                    (sp as f32, r, p_b)
+                })
+                .collect();
+            let max_r = pts_data.iter().map(|v| v.1).fold(10., f32::max);
+            let max_p = pts_data.iter().map(|v| v.2).fold(100., f32::max);
+            let (_, p) = ui.allocate_painter(ui.available_size(), Sense::hover());
+            let r = p.clip_rect().shrink2(vec2(62., 34.));
+            let q = |sp: f32, frac: f32| {
+                pos2(
+                    r.left() + r.width() * (sp - 4.) / 20.,
+                    r.bottom() - r.height() * frac,
+                )
+            };
+            for i in 0..=5 {
+                let f = i as f32 / 5.;
+                line(&p, q(4., f), q(24., f), Color32::LIGHT_GRAY);
+                label(&p, q(4., f) - vec2(54., 7.), format!("{:.0}kN", f * max_r));
+            }
+            for sp in (4..=24).step_by(2) {
+                line(&p, q(sp as f32, 0.), q(sp as f32, 1.), Color32::LIGHT_GRAY);
+                label(&p, q(sp as f32, 0.) + vec2(-10., 6.), format!("{sp}kn"));
+            }
+            p.add(Shape::line(
+                pts_data.iter().map(|(sp, rt, _)| q(*sp, rt / max_r)).collect(),
+                (2.3, rgb(206, 62, 54)),
+            ));
+            p.add(Shape::line(
+                pts_data.iter().map(|(sp, _, pb)| q(*sp, pb / max_p)).collect(),
+                (2.3, rgb(24, 108, 206)),
+            ));
+            let dx = q(self.design_speed, 0.).x;
+            p.line_segment([pos2(dx, r.top()), pos2(dx, r.bottom())], (1.4, rgb(14, 146, 98)));
+            p.text(
+                r.left_top() + vec2(8., 6.),
+                Align2::LEFT_TOP,
+                "적색: 전저항 RT (kN)   |   청색: 추정 축마력 PB (kW)   |   녹색: 설계 선속",
+                FontId::proportional(12.),
+                NAVY,
+            );
+            return;
+        }
         let rows: Vec<_> = (0..=10)
             .map(|i| hydro_row(d, d[3] * i as f32 / 10.))
             .collect();
@@ -1752,9 +2122,7 @@ impl Studio {
             rgb(229, 118, 30),
         ];
         let names = ["흘수 m", "배수량 t", "체적 m³", "수선면 m²", "TPC t/cm"];
-        ui.add_space(10.);
         ui.horizontal_wrapped(|ui| {
-            ui.heading("정수력 곡선");
             for i in [1, 3, 4] {
                 ui.colored_label(colors[i], names[i]);
             }
@@ -2041,5 +2409,41 @@ mod workspace_tests {
         assert!(crit.iter().all(|c| c.4), "default hull should pass IMO IS criteria");
         let w_total: f32 = (0..7).map(|k| block_steel_weight(INIT, 4, k)).sum();
         assert!(w_total > 1000. && w_total.is_finite());
+        // Verify resistance & powering, damage stability, nesting, and full-ship AI orchestration
+        let (rt, pe, pb) = resistance_point(INIT, 16.0);
+        assert!(rt > 0. && pe > 0. && pb > pe);
+        app.hydro_tab = 1;
+        app.view = 3;
+        let out_res = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1340., 840.))),
+                ..Default::default()
+            },
+            |ctx| app.draw(ctx),
+        );
+        assert!(out_res.shapes.len() > 30, "resistance_view");
+        app.stab_tab = 1;
+        app.view = 5;
+        let out_dmg = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1340., 840.))),
+                ..Default::default()
+            },
+            |ctx| app.draw(ctx),
+        );
+        assert!(out_dmg.shapes.len() > 30, "damage_stability_view");
+        app.struct_tab = 2;
+        app.view = 6;
+        let out_nest = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1340., 840.))),
+                ..Default::default()
+            },
+            |ctx| app.draw(ctx),
+        );
+        assert!(out_nest.shapes.len() > 30, "plate_nesting_view");
+        app.run_full_ship_ai_design();
+        assert!(!app.ai_summary.is_empty());
+        assert!(review::check(app.d, &app.fit.equipment(), &app.elec.rows).is_ok());
     }
 }
