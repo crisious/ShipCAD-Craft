@@ -45,11 +45,6 @@ pub fn valid(s: &Snapshot) -> bool {
         && s.5 <= 300
         && electric::valid(&s.7)
 }
-fn path() -> std::path::PathBuf {
-    std::env::current_exe()
-        .unwrap()
-        .with_file_name("versions.json")
-}
 fn corrected(s: &Snapshot, lengths: bool, balance: bool) -> Rows {
     let mut r = s.7.clone();
     if lengths {
@@ -110,7 +105,7 @@ impl Studio {
     fn load_history(&mut self) -> bool {
         let m = &mut self.manager;
         if !m.loaded {
-            match std::fs::read(path()) {
+            match std::fs::read(self.data_dir.join("versions.json")) {
                 Ok(bytes) => match serde_json::from_slice::<Vec<Entry>>(&bytes) {
                     Ok(v) if v.iter().all(|e| valid(&e.1)) => m.history = v,
                     _ => {
@@ -139,9 +134,10 @@ impl Studio {
             return false;
         }
         m.history.push((name.into(), s));
-        let tmp = path().with_extension("tmp");
+        let path=self.data_dir.join("versions.json");
+        let tmp = path.with_extension("tmp");
         if std::fs::write(&tmp, serde_json::to_vec(&m.history).unwrap())
-            .and_then(|_| std::fs::rename(tmp, path()))
+            .and_then(|_| std::fs::rename(tmp, path))
             .is_err()
         {
             m.history.pop();

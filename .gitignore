@@ -1,2 +1,6 @@
 /target
 /shots/
+
+/web-data/
+/.env
+/dist/

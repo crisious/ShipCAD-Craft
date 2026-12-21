@@ -1,0 +1,11 @@
+* { box-sizing:border-box }
+body { margin:0; background:#112236; color:#eaf3ff; font:14px system-ui,sans-serif; overflow:auto }
+main { position:relative; width:100%; min-width:940px; height:100dvh; min-height:640px }
+canvas { display:block; width:100%; height:100%; outline:none; touch-action:none }
+textarea { position:fixed; left:0; top:0; opacity:0; width:1px; height:1px; pointer-events:none; font-size:16px }
+#notice { position:fixed; left:50%; top:14px; transform:translateX(-50%); max-width:95vw; padding:12px 20px; background:#112236; border:1px solid #435c78; border-radius:8px; box-shadow:0 6px 24px #08132728 }
+#notice:not([hidden]) { display:flex; gap:16px; align-items:center }
+strong { color:#64d7ff; white-space:nowrap }
+button,label { cursor:pointer; border:none; background:#1a67d1; border-radius:4px; color:white; padding:7px 12px; white-space:nowrap }
+#dismiss { background:#28415e }
+@media (max-width:940px),(max-height:640px) { canvas { touch-action:pan-x pan-y } }

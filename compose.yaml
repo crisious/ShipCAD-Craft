@@ -1,0 +1,15 @@
+services:
+  shipcad:
+    build: .
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      SHIPCAD_WEB_PASSWORD: "${SHIPCAD_WEB_PASSWORD:?Set SHIPCAD_WEB_PASSWORD in .env}"
+    volumes:
+      - designs:/data
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  designs: {}

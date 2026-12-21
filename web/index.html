@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ShipCAD.ai · 선박 설계</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <main aria-label="선박 설계 작업 공간">
+    <canvas id="view" tabindex="0" aria-label="선체 모델 · 드래그 회전, 휠 확대, 오른쪽 드래그 이동"></canvas>
+    <textarea id="keys" aria-label="설계 값 입력" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+  </main>
+  <input type="file" id="files" multiple hidden accept=".rev,.rvm">
+  <section id="notice" role="status">
+    <strong>ShipCAD.ai</strong>
+    <span id="message">설계 화면을 여는 중입니다…</span>
+    <button id="retry" hidden>다시 연결</button>
+    <label id="select" for="files" hidden>RVM 파일 선택</label>
+    <button id="dismiss" hidden>닫기</button>
+  </section>
+</body>
+</html>

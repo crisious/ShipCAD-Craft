@@ -106,6 +106,7 @@ pub struct BenchmarkReport {
 }
 
 pub struct EmpiricalState {
+    pub storage: PathBuf,
     pub ships: Vec<EmpiricalShip>,
     pub selected: usize,
     pub active_id: Option<String>,
@@ -119,6 +120,7 @@ impl Default for EmpiricalState {
     fn default() -> Self {
         let ships = parse_ships(BUILTIN_JSON, false).unwrap_or_default();
         Self {
+            storage: custom_path(),
             ships,
             selected: 0,
             active_id: None,
@@ -533,7 +535,7 @@ pub fn run_module_tests(
     checks
 }
 
-/// Evaluate ShipCAD.AI's models and 6-module test suite against a real/benchmark ship dataset.
+/// Evaluate ShipCAD.ai's models and 6-module test suite against a real/benchmark ship dataset.
 pub fn compare_ship(ship: &EmpiricalShip) -> BenchmarkReport {
     let (d, saturated) = fit_hull(ship);
     let vol = volume(d, d[3], 0., 1.);
@@ -621,7 +623,7 @@ impl EmpiricalState {
             return;
         }
         self.loaded_custom = true;
-        if let Ok(raw) = std::fs::read_to_string(custom_path()) {
+        if let Ok(raw) = std::fs::read_to_string(&self.storage) {
             if let Ok(extra) = parse_ships(&raw, true) {
                 for s in extra {
                     if !self.ships.iter().any(|x| x.id == s.id) {
@@ -652,7 +654,7 @@ impl EmpiricalState {
             .collect();
         let text = serde_json::to_string_pretty(&custom)
             .map_err(|e| format!("직렬화 오류: {e}"))?;
-        std::fs::write(custom_path(), text).map_err(|e| format!("저장 실패: {e}"))?;
+        std::fs::write(&self.storage, text).map_err(|e| format!("저장 실패: {e}"))?;
         Ok(custom.len())
     }
 

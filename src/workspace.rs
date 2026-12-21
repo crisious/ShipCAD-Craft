@@ -172,6 +172,11 @@ fn icon(p: &Painter, o: Pos2, id: usize, c: Color32) {
             dot(7., 7.);
             dot(7., -1.);
         }
+        17 => {
+            path(&[(-8., 2.),(-8., 7.),(8., 7.),(8., 2.)]);
+            path(&[(0.,-9.),(0.,3.)]);
+            path(&[(-4.,-1.),(0.,3.),(4.,-1.)]);
+        }
         12 => {
             box_at(0., 0., 15., 17.);
             path(&[(-4., 0.), (4., 0.)]);
@@ -237,6 +242,9 @@ fn action(ui: &mut Ui, id: usize, name: &str, w: f32, active: bool) -> bool {
         Color32::WHITE,
     );
     res.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+pub fn import_action(ui: &mut Ui, active: bool, loaded: bool) -> bool {
+    action(ui, 17, if loaded { "RVM 추가" } else { "RVM 가져오기" }, 128., active)
 }
 pub fn file_action(ui: &mut Ui, id: usize, name: &str) -> bool {
     action(
@@ -313,7 +321,7 @@ impl Studio {
             icon(
                 ui.painter(),
                 ui.cursor().min + vec2(12., ui.available_height() / 2.),
-                self.view,
+                if self.view == 12 {17} else {self.view},
                 BLUE,
             );
             ui.add_space(27.);
@@ -324,6 +332,10 @@ impl Studio {
                     .color(INK),
             );
             ui.separator();
+            if self.view == 12 {
+                self.rvm.toolbar(ui, &mut self.workspace.light);
+                return;
+            }
             if model {
                 for (name, y, h) in [
                     ("등각", 0.84, 0.4),
@@ -397,7 +409,7 @@ impl Studio {
                     for (section, ids) in [
                         ("1. 초기설계  /  INITIAL", &[0, 1, 2, 3, 5, 7][..]),
                         ("2. 선체·조립  /  HULL", &[6][..]),
-                        ("3. 의장·도면  /  OUTFIT", &[8][..]),
+                        ("3. 의장·도면  /  OUTFIT", &[8, 12][..]),
                         ("4. 계통·전장  /  E&I · P&ID", &[9][..]),
                         ("5. 통합·ERM  /  DATA", &[10, 11][..]),
                     ] {
@@ -440,7 +452,7 @@ impl Studio {
                             icon(
                                 p,
                                 r.left_center() + vec2(20., 0.),
-                                i,
+                                if i == 12 {17} else {i},
                                 if sel { BLUE } else { MUTED },
                             );
                             p.text(
@@ -491,6 +503,10 @@ impl Studio {
                     ui.add_space(8.);
                     ui.separator();
                     ui.add_space(6.);
+                    if self.view == 12 {
+                        self.rvm.sidebar(ui);
+                        return;
+                    }
                     ui.label(
                         RichText::new("  선종 프리셋  /  PRESET")
                             .size(11.5)

@@ -3,11 +3,14 @@ mod electric;
 mod empirical;
 mod manager;
 mod outfit;
+mod offscreen;
 mod review;
+mod rvm;
 mod workspace;
+mod web;
 use eframe::egui::*;
 use std::f32::consts::PI;
-const APP_NAME: &str = "ShipCAD.AI";
+const APP_NAME: &str = "ShipCAD.ai";
 type D = [f32; 6];
 const INIT: D = [156., 26., 15., 10., 0.8, 7.];
 #[derive(Clone, Copy)]
@@ -112,6 +115,8 @@ fn mass(d: D) -> f32 {
     volume(d, d[3], 0., 1.) * 1.025
 }
 struct Studio {
+    data_dir: std::path::PathBuf,
+    rvm: rvm::Viewer,
     workspace: workspace::Workspace,
     manager: manager::Manager,
     empirical: empirical::EmpiricalState,
@@ -161,7 +166,7 @@ struct Studio {
     selected: usize,
     preset: Option<usize>,
 }
-const MODES: [&str; 12] = [
+const MODES: [&str; 13] = [
     "선체 모델",
     "선도",
     "구획 배치",
@@ -174,8 +179,16 @@ const MODES: [&str; 12] = [
     "계통전장",
     "데이터 관리",
     "작업 흐름",
+    "RVM 모델",
 ];
 fn main() -> eframe::Result {
+    if std::env::args_os().any(|a| a=="--web") {
+        if let Err(error)=web::serve(){
+            eprintln!("브라우저 실행 오류 · {error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     // winit builds the macOS About, Hide and Quit items from the process name.
     #[cfg(target_os = "macos")]
     {
@@ -183,6 +196,10 @@ fn main() -> eframe::Result {
         NSProcessInfo::processInfo().setProcessName(&NSString::from_str(APP_NAME));
     }
     let shot = std::env::args().skip_while(|s| s != "--screenshot").nth(1);
+    if let Some(path) = shot.as_deref().filter(|_| std::env::args_os().any(|a| a == "--offscreen")) {
+        offscreen::capture(path);
+        return Ok(());
+    }
     let mut opt = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title(format!("{APP_NAME} — AI 기반 선박 전체 설계"))
@@ -212,8 +229,14 @@ fn main() -> eframe::Result {
 }
 impl Studio {
     fn new(ctx: &Context, shot: Option<String>) -> Self {
+        let dir=std::env::current_exe().unwrap().parent().unwrap().to_owned();
+        Self::create(ctx, shot, dir, false)
+    }
+    fn create(ctx:&Context,shot:Option<String>,data_dir:std::path::PathBuf,browser:bool)->Self{
         let mut fonts = FontDefinitions::default();
-        if let Ok(bytes) = std::fs::read("/System/Library/Fonts/AppleSDGothicNeo.ttc") {
+        let font = ["/System/Library/Fonts/AppleSDGothicNeo.ttc", "/usr/share/fonts/truetype/nanum/NanumGothic.ttf", "C:/Windows/Fonts/malgun.ttf"]
+            .into_iter().find_map(|p|std::fs::read(p).ok());
+        if let Some(bytes) = font {
             fonts
                 .font_data
                 .insert("kr".into(), FontData::from_owned(bytes).into());
@@ -225,7 +248,9 @@ impl Studio {
         }
         ctx.set_fonts(fonts);
         ctx.set_visuals(Visuals::light());
-        Studio {
+        let mut studio = Studio {
+            data_dir,
+            rvm: Default::default(),
             workspace: workspace::Workspace::new(ctx),
             manager: Default::default(),
             empirical: Default::default(),
@@ -270,14 +295,31 @@ impl Studio {
             comparison: None,
             cached: [0.; 6],
             results: Default::default(),
-            key: std::env::var("OPENAI_API_KEY").unwrap_or_default(),
+            key: if browser {String::new()} else {std::env::var("OPENAI_API_KEY").unwrap_or_default()},
             pending: None,
             proposal: None,
             grid: true,
             water: true,
             selected: 0,
             preset: Some(0),
+        };
+        if browser {
+            studio.empirical.storage=studio.data_dir.join("empirical_ships.custom.json");
+            studio.rvm.browser = true;
+            return studio;
         }
+        let mut args = std::env::args_os().skip(1);
+        while let Some(arg) = args.next() {
+            if arg != "--rvm" { continue; }
+            let Some(path) = args.next() else { break };
+            if studio.shot.is_some() {
+                studio.msg = studio.rvm.load_for_capture(path.into());
+            } else {
+                studio.rvm.load(path.into(), ctx);
+            }
+            studio.view = 12;
+        }
+        studio
     }
     fn apply_preset(&mut self, index: usize) {
         let p = PRESETS[index];
@@ -773,12 +815,31 @@ impl Studio {
                 }
             });
         }
-        let path = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("design.csv");
+        let path = self.data_dir.join("design.csv");
         self.review_window(ctx);
+        for path in ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f|f.path.clone()).collect::<Vec<_>>()) {
+            self.rvm.load(path, ctx);
+            self.view = 12;
+        }
+        if let Some(status) = self.rvm.poll(ctx) {
+            self.msg = status;
+        }
+        if ctx.input(|i|i.modifiers.command && i.key_pressed(Key::I)) {
+            self.import_rvm(ctx);
+        }
+        if let Some(size) = self.rvm.confirm_size(ctx, self.d[3]) {
+            self.prev = self.d;
+            self.old_layout = self.layout;
+            self.d[..3].copy_from_slice(&size);
+            self.preset = None;
+            self.empirical.active_id = None;
+            self.proposal = None;
+            self.pending = None;
+            self.plans.clear();
+            self.ai_summary.clear();
+            self.view = 0;
+            self.msg = "RVM 외곽 치수 적용".into();
+        }
         let mut input = None;
         ctx.input(|i| {
             for e in &i.events {
@@ -801,6 +862,8 @@ impl Studio {
                     if workspace::file_action(ui, 12, "새 설계") {
                         self.fit = Default::default();
                         self.elec = Default::default();
+                        self.rvm.clear();
+                        self.view = 0;
                         self.apply_preset(0);
                         self.msg = "새 설계 초기화".into();
                     }
@@ -839,6 +902,9 @@ impl Studio {
                     if workspace::file_action(ui, 15, "이전 설계") {
                         std::mem::swap(&mut self.layout, &mut self.old_layout);
                         std::mem::swap(&mut self.d, &mut self.prev);
+                    }
+                    if ui.available_width() >= 476. && workspace::import_action(ui, self.view == 12, self.rvm.has_files()) {
+                        self.import_rvm(ctx);
                     }
                     self.actions(ui);
                 });
@@ -895,7 +961,11 @@ impl Studio {
             }
         }
         let d = self.d;
-        self.metrics(ctx, mass(d));
+        if self.view == 12 {
+            self.rvm.footer(ctx, d);
+        } else {
+            self.metrics(ctx, mass(d));
+        }
         if self.view == 4 || self.view == 2 {
             SidePanel::right("props").exact_width(270.).show(ctx,|ui|{ ScrollArea::vertical().show(ui,|ui|{
  if self.view==4{ui.heading(format!("{APP_NAME} 전체 설계"));
@@ -959,14 +1029,16 @@ ui.separator();
         }
         CentralPanel::default()
             .frame(Frame::new().fill(rgb(251, 252, 254)).inner_margin(
-                if matches!(self.view, 0 | 2 | 4 | 11) {
+                if matches!(self.view, 0 | 2 | 4 | 11 | 12) {
                     0
                 } else {
                     10
                 },
             ))
             .show(ctx, |ui| {
-                if self.view == 11 {
+                if self.view == 12 {
+                    self.rvm.show(ui, &self.workspace, self.shot.is_some());
+                } else if self.view == 11 {
                     self.flow(ui)
                 } else if self.view == 10 {
                     self.data_ui(ui)
@@ -1201,7 +1273,7 @@ impl Studio {
  ui.label(format!("KG 18.20 m (미 해안경비대 추정) · 배수량 34,609 t에 맞춘 충실도 {:.4}",d[4]));
  ui.separator();
  Grid::new("benchmark").striped(true).spacing([22.,9.]).show(ui,|ui|{
- for t in ["항목","ShipCAD.AI 근사값","공개 결과","차이 (ShipCAD.AI − 공개)"]{ui.strong(t);}ui.end_row();
+ for t in ["항목","ShipCAD.ai 근사값","공개 결과","차이 (ShipCAD.ai − 공개)"]{ui.strong(t);}ui.end_row();
  for (name,v,b) in [("GM · LOADCOM",*gm,1.81),("GM · 미 해안경비대",*gm,1.76),("GZ 30° · LOADCOM",a[6]-9.1,-0.03)]{
  ui.label(name);ui.label(format!("{v:.2} m"));ui.label(format!("{b:.2} m"));ui.colored_label(Color32::DARK_RED,format!("{:+.2} m",v-b));ui.end_row();
  }
@@ -2364,7 +2436,7 @@ mod workspace_tests {
     use super::*;
     #[test]
     fn brand_name_is_unified() {
-        assert_eq!(APP_NAME, "ShipCAD.AI");
+        assert_eq!(APP_NAME, "ShipCAD.ai");
         assert_eq!(env!("CARGO_PKG_NAME"), "shipcad-ai");
     }
     #[test]
