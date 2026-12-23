@@ -4,7 +4,11 @@ use std::{
     path::PathBuf,
     sync::{Arc, mpsc},
 };
+mod analysis;
+mod export;
 mod model;
+use analysis::Review;
+pub use analysis::{Design, Role};
 mod pipeline;
 mod render;
 mod scene;
@@ -57,9 +61,9 @@ fn choose() -> Option<Vec<PathBuf>> {
     )
 }
 impl Studio {
-    pub fn import_rvm(&mut self, ctx: &Context) {
+    pub fn import_rvm(&mut self) {
         self.view = 12;
-        self.rvm.pick_files(ctx);
+        self.rvm.request_import(vec![]);
     }
 }
 
@@ -67,16 +71,22 @@ impl Studio {
 pub struct Viewer {
     pub browser: bool,
     pub pick_requested: bool,
+    pub pick_role: Option<Role>,
+    choose_role: Option<Vec<PathBuf>>,
+    path_role: Role,
+    review: Option<Review>,
+    pub overlay: analysis::Overlay,
     scene: Arc<Scene>,
+    export: export::Export,
+    collapsed: std::collections::HashSet<usize>,
     path: String,
     error: String,
-    queue: VecDeque<PathBuf>,
+    queue: VecDeque<(PathBuf, Role)>,
     pending: Option<mpsc::Receiver<model::Result<Model>>>,
     camera: Camera,
     pipeline: pipeline::Pipeline,
     query: String,
     rows: Vec<usize>,
-    confirm: Option<[f32; 3]>,
     path_open: bool,
 }
 fn read(path: &std::path::Path) -> model::Result<Model> {
@@ -103,9 +113,9 @@ impl Viewer {
             ..Default::default()
         };
     }
-    pub fn web_upload(&mut self, name: String, bytes: &[u8]) -> String {
+    pub fn web_upload(&mut self, name: String, bytes: &[u8], role: Role) -> String {
         self.error.clear();
-        self.finish_import(name.into(), model::parse(bytes))
+        self.finish_import(name.into(), role, model::parse(bytes))
     }
     pub fn drawing(&self) -> bool {
         self.pipeline.busy()
@@ -113,36 +123,52 @@ impl Viewer {
     pub fn has_files(&self) -> bool {
         !self.scene.files.is_empty()
     }
-    fn pick_files(&mut self, ctx: &Context) {
+    pub fn open_review(&mut self) {
+        if self.scene.visible_count > 0 {
+            self.review = Some(Review::new(&self.scene, 0));
+        }
+    }
+    pub fn request_import(&mut self, paths: Vec<PathBuf>) {
+        self.export.reset_scope();
         if self.browser {
+            self.pick_role = None;
+            self.pick_requested = true;
+        } else {
+            self.choose_role = Some(paths);
+        }
+    }
+    fn pick_files(&mut self, ctx: &Context, role: Role) {
+        self.path_role = role;
+        if self.browser {
+            self.pick_role = Some(role);
             self.pick_requested = true;
             return;
         }
         if let Some(paths) = choose() {
             for path in paths {
-                self.load(path, ctx);
+                self.load(path, role, ctx);
             }
         }
     }
     // Read sequentially so simultaneous drops cannot overwrite a pending
     // import, and only one file's parser buffers are resident at a time.
-    pub fn load(&mut self, path: PathBuf, ctx: &Context) {
+    pub fn load(&mut self, path: PathBuf, role: Role, ctx: &Context) {
         if self.browser {
             return;
         }
         if self.queue.is_empty() {
             self.error.clear();
         }
-        self.confirm = None;
+        self.review = None;
         self.path.clear();
-        self.queue.push_back(path);
+        self.queue.push_back((path, role));
         self.start_next(ctx);
     }
     fn start_next(&mut self, ctx: &Context) {
         if self.pending.is_some() {
             return;
         }
-        let Some(path) = self.queue.front().cloned() else {
+        let Some((path, _)) = self.queue.front().cloned() else {
             return;
         };
         let (tx, rx) = mpsc::channel();
@@ -169,25 +195,25 @@ impl Viewer {
             Err(_) => Err("가져오기 중단"),
         };
         self.pending = None;
-        let path = self.queue.pop_front()?;
-        let status = self.finish_import(path, result);
+        let (path, role) = self.queue.pop_front()?;
+        let status = self.finish_import(path, role, result);
         self.start_next(ctx);
         Some(status)
     }
-    pub fn load_for_capture(&mut self, path: PathBuf) -> String {
+    pub fn load_for_capture(&mut self, path: PathBuf, role: Role) -> String {
         let result = read(&path);
-        self.finish_import(path, result)
+        self.finish_import(path, role, result)
     }
-    fn finish_import(&mut self, path: PathBuf, result: model::Result<Model>) -> String {
+    fn finish_import(&mut self, path: PathBuf, role: Role, result: model::Result<Model>) -> String {
         let file = path
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        match result.and_then(|m| Arc::make_mut(&mut self.scene).add(path, m)) {
+        match result.and_then(|m| Arc::make_mut(&mut self.scene).add(path, role, m)) {
             Ok(()) => {
                 self.scene_changed();
-                "RVM 가져오기 완료".into()
+                format!("{} 리소스 분석 완료", role.label())
             }
             Err(e) => {
                 if !self.error.is_empty() {
@@ -207,8 +233,10 @@ impl Viewer {
             ..Default::default()
         };
         self.pipeline = Default::default();
+        self.collapsed.clear();
+        self.export.reset_scope();
         self.query.clear();
-        self.confirm = None;
+        self.review = None;
         self.refresh_rows();
     }
     fn refresh_rows(&mut self) {
@@ -216,18 +244,26 @@ impl Viewer {
         let q = self.query.to_lowercase();
         for file in self.scene.files.iter().filter(|f| f.visible) {
             let all = q.is_empty() || file.name.to_lowercase().contains(&q);
-            self.rows.extend(
-                file.model
-                    .groups
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, g)| g.count > 0 && (all || g.name.to_lowercase().contains(&q)))
-                    .map(|(i, _)| file.base + i),
-            );
+            let mut i = 0;
+            while i < file.model.groups.len() {
+                let g = &file.model.groups[i];
+                let id = file.base + i;
+                if g.count > 0 && (all || g.name.to_lowercase().contains(&q)) {
+                    self.rows.push(id);
+                }
+                i = if q.is_empty() && self.collapsed.contains(&id) {
+                    g.end
+                } else {
+                    i + 1
+                };
+            }
         }
     }
     fn change_file(&mut self, index: usize, remove: bool) {
         let scene = Arc::make_mut(&mut self.scene);
+        if scene.files[index].role == Role::Hull {
+            self.overlay = Default::default();
+        }
         if remove {
             scene.files.remove(index);
         } else {
@@ -239,15 +275,21 @@ impl Viewer {
     }
     pub fn toolbar(&mut self, ui: &mut Ui, light: &mut bool) {
         let loaded = self.has_files();
-        if ui
-            .add(primary(if loaded {
-                "+ 파일 추가"
-            } else {
-                "파일 가져오기"
-            }))
-            .clicked()
-        {
-            self.pick_files(ui.ctx());
+        for role in Role::ALL {
+            if ui
+                .add(
+                    Button::new(
+                        RichText::new(format!("+ {}", role.label()))
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(role.color()),
+                )
+                .on_hover_text(role.hint())
+                .clicked()
+            {
+                self.pick_files(ui.ctx(), role);
+            }
         }
         if loaded {
             if !self.browser
@@ -299,7 +341,7 @@ impl Viewer {
     }
     fn file_list(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.strong("참조 파일");
+            ui.strong("리소스");
             ui.weak(format!(
                 "{}개 표시 / {}개",
                 self.scene.visible_count,
@@ -308,6 +350,7 @@ impl Viewer {
         });
         ui.add_space(3.);
         let mut action = None;
+        let mut switch = None;
         ScrollArea::vertical()
             .id_salt("rvm_files")
             .max_height(100.)
@@ -322,6 +365,11 @@ impl Viewer {
                                 .changed()
                             {
                                 action = Some((index, false));
+                            }
+                            let color = file.role.color();
+                            let badge = Button::new(RichText::new(file.role.label()).size(11.5).strong().color(color)).fill(color.gamma_multiply(0.11));
+                            if ui.add_sized([44.,21.],badge).on_hover_text("클릭하여 Hull ↔ Outfit 변경").clicked() {
+                                switch=Some(index);
                             }
                             let w = (ui.available_width() - 34.).max(40.);
                             let active = self.camera.selected.unwrap_or(self.camera.focus);
@@ -339,9 +387,9 @@ impl Viewer {
                                 })
                                 .inner
                                 .on_hover_text(format!(
-                                    "{}\n형상 {}개 · 두 번 클릭하면 이 파일만 표시",
+                                    "{}\n형상 {}개 · 재질 코드 {}개 · 두 번 클릭하면 이 파일만 표시",
                                     file.path.display(),
-                                    file.model.groups[0].count
+                                    file.model.groups[0].count,file.model.analysis.materials
                                 ));
                             if label.clicked() {
                                 self.camera.focus = 0;
@@ -364,6 +412,9 @@ impl Viewer {
                     });
                 }
             });
+        if let Some(i) = switch {
+            self.switch_role(i);
+        }
         if let Some((i, remove)) = action {
             self.change_file(i, remove);
         }
@@ -380,6 +431,7 @@ impl Viewer {
                 return;
             }
             ui.label("파일을 창에 놓거나 경로를 입력하세요.");
+            self.path_choice(ui);
             ui.add(
                 TextEdit::singleline(&mut self.path)
                     .hint_text("파일 경로 (.rvm / .rev)")
@@ -392,7 +444,7 @@ impl Viewer {
                 )
                 .clicked()
             {
-                self.load(PathBuf::from(self.path.trim()), ui.ctx());
+                self.load(PathBuf::from(self.path.trim()), self.path_role, ui.ctx());
             }
             return;
         };
@@ -425,7 +477,8 @@ impl Viewer {
         }
         let m = &self.scene;
         ui.add_space(4.);
-        let h = (ui.available_height() - 6.).max(164.);
+        let h = (ui.available_height() - 6.).max(128.);
+        let mut fold = None;
         ScrollArea::vertical()
             .id_salt("rvm groups")
             .max_height(h)
@@ -440,7 +493,17 @@ impl Viewer {
                     if self.camera.selected == Some(i) || res.hovered() {
                         p.rect_filled(r, 3., rgb(217, 235, 255));
                     }
-                    let o = r.left_center() + vec2(8. + g.level.min(5) as f32 * 9., 0.);
+                    let o = r.left_center() + vec2(22. + g.level.min(5) as f32 * 10., 0.);
+                    let can_fold = self.query.is_empty() && g.end > local + 1;
+                    if can_fold {
+                        let a = o - vec2(13., 0.);
+                        let chevron = if self.collapsed.contains(&i) {
+                            [vec2(-2., -4.), vec2(2., 0.), vec2(-2., 4.)]
+                        } else {
+                            [vec2(-4., -2.), vec2(0., 2.), vec2(4., -2.)]
+                        };
+                        p.add(Shape::line(chevron.map(|v| a + v).to_vec(), (1.4, NAVY)));
+                    }
                     p.rect_filled(
                         Rect::from_center_size(o, vec2(9., 9.)),
                         2.,
@@ -464,6 +527,15 @@ impl Viewer {
                         FontId::proportional(12.),
                         rgb(86, 111, 138),
                     );
+                    if can_fold
+                        && res.clicked()
+                        && res
+                            .interact_pointer_pos()
+                            .is_some_and(|pos| pos.x < o.x - 5.)
+                    {
+                        fold = Some(i);
+                        continue;
+                    }
                     if res.clicked() {
                         if !m.range(self.camera.focus).contains(&i) {
                             self.camera = Camera::default();
@@ -479,11 +551,17 @@ impl Viewer {
                     res.on_hover_text(format!("{}\n두 번 클릭하면 이 그룹만 표시", m.path(i)));
                 }
             });
+        if let Some(i) = fold {
+            if !self.collapsed.remove(&i) {
+                self.collapsed.insert(i);
+            }
+            self.refresh_rows();
+        }
         if self.rows.is_empty() {
             ui.label("검색 결과 없음");
         }
     }
-    pub fn footer(&mut self, ctx: &Context, d: D) {
+    pub fn footer(&mut self, ctx: &Context) {
         let m = &self.scene;
         if m.visible_count == 0 {
             return;
@@ -516,19 +594,11 @@ impl Viewer {
                             ..Default::default()
                         };
                     }
-                    let valid = [l, b, h]
-                        .iter()
-                        .enumerate()
-                        .all(|(i, x)| (MIN[i]..=MAX[i]).contains(x))
-                        && d[3] <= h;
                     if ui
-                        .add_enabled(valid, Button::new("선체 치수로 사용"))
-                        .on_disabled_hover_text(
-                            "선체 치수 범위를 벗어나거나 높이가 현재 흘수보다 작습니다.",
-                        )
+                        .add_enabled(self.pending.is_none(), primary("분석 결과 · 설계 적용"))
                         .clicked()
                     {
-                        self.confirm = Some([l, b, h]);
+                        self.review = Some(Review::new(m, id));
                     }
                     if ui
                         .button(if m.files.len() > 1 {
@@ -542,37 +612,29 @@ impl Viewer {
                     }
                 });
                 ui.add_space(4.);
-                ui.add(Label::new(RichText::new(m.path(id)).color(NAVY)).truncate());
+                ui.horizontal(|ui| {
+                    for (role, summary) in Role::ALL.into_iter().zip(&m.summaries) {
+                        if summary.is_empty() {
+                            continue;
+                        }
+                        if ui
+                            .add(
+                                Button::new(RichText::new(summary).strong().color(role.color()))
+                                    .frame(false),
+                            )
+                            .on_hover_text(format!("표시 중인 {} 분석 결과 보기", role.label()))
+                            .clicked()
+                        {
+                            self.review = Some(Review::by_role(m, role));
+                        }
+                        ui.separator();
+                    }
+                    ui.add(Label::new(RichText::new(m.path(id)).color(NAVY)).truncate());
+                });
             });
         if close {
             self.clear();
         }
-    }
-    pub fn confirm_size(&mut self, ctx: &Context, draft: f32) -> Option<[f32; 3]> {
-        let mut accepted = None;
-        if let Some([l, b, h]) = self.confirm {
-            Window::new("선체 주요 치수 변경")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label("선박 전체가 X축 길이, Y축 폭, Z축 높이로 배치됐을 때만 사용하세요.");
-                    ui.strong(format!("길이 {l:.3} m   폭 {b:.3} m   깊이 {h:.3} m"));
-                    ui.label(
-                        "곡면을 근사한 외곽 치수만 반영합니다. 기존 선형 계수와 흘수는 유지됩니다.",
-                    );
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(draft <= h, primary("설계에 반영")).clicked() {
-                            accepted = self.confirm;
-                            self.confirm = None;
-                        }
-                        if ui.button("취소").clicked() {
-                            self.confirm = None;
-                        }
-                    });
-                });
-        }
-        accepted
     }
     pub fn show(&mut self, ui: &mut Ui, ws: &workspace::Workspace, synchronous: bool) {
         if self.path_open {
@@ -580,6 +642,7 @@ impl Viewer {
                 .resizable(false)
                 .collapsible(false)
                 .show(ui.ctx(), |ui| {
+                    self.path_choice(ui);
                     ui.add(
                         TextEdit::singleline(&mut self.path)
                             .desired_width(370.)
@@ -590,7 +653,7 @@ impl Viewer {
                             .add_enabled(!self.path.trim().is_empty(), primary("파일 추가"))
                             .clicked()
                         {
-                            self.load(PathBuf::from(self.path.trim()), ui.ctx());
+                            self.load(PathBuf::from(self.path.trim()), self.path_role, ui.ctx());
                             self.path_open = false;
                         }
                         if ui.button("취소").clicked() {
@@ -628,7 +691,11 @@ impl Viewer {
         if self.pending.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(format!("RVM 파일 읽는 중…  {}개 남음", self.queue.len()));
+                ui.label(format!(
+                    "{} 리소스 분석 중…  {}개 남음",
+                    self.queue[0].1.label(),
+                    self.queue.len()
+                ));
             });
         }
         if !self.has_files() {
@@ -648,8 +715,21 @@ impl Viewer {
                             ui.label("창에 파일을 끌어 놓거나 컴퓨터에서 선택하세요.");
                             ui.label("바이너리 RVM  ·  텍스트 REV  ·  최대 256 MB");
                             ui.add_space(18.);
-                            if ui.add_sized([200., 34.], primary("파일 선택")).clicked() {
-                                self.pick_files(ui.ctx());
+                            for role in Role::ALL {
+                                if ui
+                                    .add_sized(
+                                        [220., 32.],
+                                        Button::new(
+                                            RichText::new(role.hint())
+                                                .color(Color32::WHITE)
+                                                .strong(),
+                                        )
+                                        .fill(role.color()),
+                                    )
+                                    .clicked()
+                                {
+                                    self.pick_files(ui.ctx(), role);
+                                }
                             }
                             if ui
                                 .add_enabled(
@@ -661,13 +741,17 @@ impl Viewer {
                                 match model::parse(include_bytes!("../../assets/module.rev")) {
                                     Ok(m) => {
                                         self.error.clear();
-                                        self.finish_import("배관 모듈 예제".into(), Ok(m));
+                                        self.finish_import(
+                                            "배관 모듈 예제".into(),
+                                            Role::Outfit,
+                                            Ok(m),
+                                        );
                                     }
                                     Err(e) => self.error = e.into(),
                                 }
                             }
                             ui.add_space(10.);
-                            ui.small("참조 모델은 현재 설계와 별도로 열립니다.");
+                            ui.small("자동 분석 후 결과를 검토하고 설계에 적용하세요.");
                         });
                     });
             });
@@ -684,7 +768,7 @@ impl Viewer {
             p.text(
                 r.center(),
                 Align2::CENTER_CENTER,
-                "왼쪽 참조 파일 목록에서 표시할 파일을 선택하세요.",
+                "왼쪽 리소스 목록에서 표시할 파일을 선택하세요.",
                 FontId::proportional(15.),
                 if ws.light { NAVY } else { Color32::WHITE },
             );

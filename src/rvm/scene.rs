@@ -7,6 +7,7 @@ use std::{ops::Range, sync::Arc};
 #[derive(Clone)]
 pub struct Layer {
     pub path: PathBuf,
+    pub role: Role,
     pub name: String,
     pub model: Arc<Model>,
     pub base: usize,
@@ -19,10 +20,11 @@ pub struct Scene {
     pub root: Group,
     pub skipped: usize,
     pub visible_count: usize,
+    pub summaries: [String; 2],
 }
 
 impl Scene {
-    pub fn add(&mut self, path: PathBuf, model: Model) -> model::Result<()> {
+    pub fn add(&mut self, path: PathBuf, role: Role, model: Model) -> model::Result<()> {
         if self.files.iter().any(|f| f.path == path) {
             return Err("이미 열린 파일입니다.");
         }
@@ -38,6 +40,7 @@ impl Scene {
         }
         self.files.push(Layer {
             path,
+            role,
             name,
             model: Arc::new(model),
             base: 0,
@@ -67,6 +70,7 @@ impl Scene {
             self.root.bounds.add(root.bounds.hi);
             self.skipped += file.model.skipped;
         }
+        self.summaries = Role::ALL.map(|role| analysis::summary(self, role));
         self.root.name = format!("표시 중인 파일 {}개", self.visible_count);
     }
 

@@ -14,6 +14,7 @@ async fn call(r: &Router, route: &str, id: &str, body: impl Into<Body>) -> Vec<u
                 .header("x-shipcad", id)
                 .header("content-type", "application/json")
                 .header("x-filename", STANDARD.encode("배관.rev"))
+                .header("x-resource", "Outfit")
                 .body(body.into())
                 .unwrap(),
         )
@@ -77,14 +78,62 @@ async fn browser_round_trip() {
     ] {
         assert!(root.join(owner).join(file).is_file(), "{file}");
     }
-    let (picker, _) = frame(&r, id, click(600, 28)).await;
+    let (tree, _) = frame(&r, id, click(600, 28)).await;
+    assert_eq!(tree["view"], "RVM 모델");
+    assert_eq!(tree["pick"], false);
+    let (back, _) = frame(&r, id, click(600, 28)).await;
+    assert_eq!(back["view"], "선도");
+    let (picker, _) = frame(&r, id, click(700, 28)).await;
     assert_eq!(picker["pick"], true);
+    let (hull, _) = frame(&r, id, click(374, 76)).await;
+    assert_eq!(hull["role"], "Hull");
+    let (outfit, _) = frame(&r, id, click(438, 76)).await;
+    assert_eq!(outfit["role"], "Outfit");
     let upload = call(&r, "/api/rvm", id, include_str!("../../assets/module.rev")).await;
     assert!(String::from_utf8(upload).unwrap().contains("완료"));
     let (model, _) = frame(&r, id, json!([])).await;
     assert_eq!(model["view"], "RVM 모델");
+    assert_eq!(model["status"], "Outfit 리소스 분석 완료");
+    frame(&r, id, click(815, 26)).await;
+    for _ in 0..3 {
+        frame(&r, id, json!([])).await;
+    }
+    frame(&r, id, click(510, 519)).await;
+    let mut ready = false;
+    for _ in 0..10 {
+        let (state, _) = frame(&r, id, json!([])).await;
+        if state["download"] == true {
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready, "download did not become ready");
+    let exported = call(&r, "/api/rvm/export", id, "").await;
+    assert_eq!(&exported[..4], &[0, 0, 0, b'H']);
+    assert!(
+        server.sessions.lock().unwrap()[id]
+            .lock()
+            .unwrap()
+            .app
+            .rvm
+            .take_download()
+            .is_none()
+    );
+    frame(&r, id, click(809, 754)).await;
+    for _ in 0..3 {
+        frame(&r, id, json!([])).await;
+    }
+    let (applied, _) = frame(&r, id, click(444, 630)).await;
+    assert_eq!(applied["view"], "의장 설계");
+    assert_eq!(applied["status"], "Outfit 장비 8개 적용 · 연결 순서 확인");
     let other: Value = serde_json::from_slice(&call(&r, "/api/start", "new", "").await).unwrap();
     assert_ne!(other["workspace"], owner);
+    let reopened = call(&r, "/api/rvm", other["session"].as_str().unwrap(), exported).await;
+    assert!(
+        String::from_utf8(reopened)
+            .unwrap()
+            .contains("Outfit 리소스 분석 완료")
+    );
     let restore: Value = serde_json::from_slice(&call(&r, "/api/start", owner, "").await).unwrap();
     let token = restore["session"].as_str().unwrap();
     frame(&r, token, json!([])).await;

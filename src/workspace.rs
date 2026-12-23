@@ -9,6 +9,7 @@ pub struct Workspace {
     pub light: bool,
     pub pan: Vec2,
     expanded: bool,
+    pub design_view: usize,
     offsets: [Vec2; 11],
 }
 impl Workspace {
@@ -46,6 +47,7 @@ impl Workspace {
             light: true,
             pan: Vec2::ZERO,
             expanded: false,
+            design_view: 0,
             offsets: [Vec2::ZERO; 11],
         }
     }
@@ -177,6 +179,17 @@ fn icon(p: &Painter, o: Pos2, id: usize, c: Color32) {
             path(&[(0.,-9.),(0.,3.)]);
             path(&[(-4.,-1.),(0.,3.),(4.,-1.)]);
         }
+        18 => {
+            path(&[(-8., 2.),(-8., 7.),(8., 7.),(8., 2.)]);
+            path(&[(0.,3.),(0.,-9.)]);
+            path(&[(-4.,-5.),(0.,-9.),(4.,-5.)]);
+        }
+        19 => {
+            path(&[(-8.,-7.),(-8.,6.),(-2.,6.)]);
+            path(&[(-8.,-4.),(-2.,-4.)]);
+            box_at(3.,-4.,9.,6.);
+            box_at(3.,6.,9.,6.);
+        }
         12 => {
             box_at(0., 0., 15., 17.);
             path(&[(-4., 0.), (4., 0.)]);
@@ -219,7 +232,9 @@ fn icon(p: &Painter, o: Pos2, id: usize, c: Color32) {
     }
 }
 fn action(ui: &mut Ui, id: usize, name: &str, w: f32, active: bool) -> bool {
-    let (r, res) = ui.allocate_exact_size(vec2(w, 32.), Sense::click());
+    let compact = (ui.ctx().screen_rect().width() < 1230. && matches!(id, 11|16))
+        || (ui.ctx().screen_rect().width() < 1080. && matches!(id, 4|12..=15));
+    let (r, res) = ui.allocate_exact_size(vec2(if compact {34.} else {w}, 32.), Sense::click());
     let p = ui.painter();
     if active || res.hovered() {
         p.rect_filled(r, 6., if active { BLUE } else { rgb(47, 69, 97) });
@@ -234,6 +249,9 @@ fn action(ui: &mut Ui, id: usize, name: &str, w: f32, active: bool) -> bool {
             rgb(169, 204, 236)
         },
     );
+    if compact {
+        return res.on_hover_text(name).on_hover_cursor(CursorIcon::PointingHand).clicked();
+    }
     p.text(
         r.left_center() + vec2(33., 0.),
         Align2::LEFT_CENTER,
@@ -243,8 +261,21 @@ fn action(ui: &mut Ui, id: usize, name: &str, w: f32, active: bool) -> bool {
     );
     res.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
-pub fn import_action(ui: &mut Ui, active: bool, loaded: bool) -> bool {
-    action(ui, 17, if loaded { "RVM 추가" } else { "RVM 가져오기" }, 128., active)
+impl Studio {
+    pub fn rvm_menu(&mut self, ui: &mut Ui) {
+        let (r, _) = ui.allocate_exact_size(vec2(6., 26.), Sense::hover());
+        ui.painter().line_segment([r.center_top(), r.center_bottom()], (1., rgb(66, 85, 110)));
+        if action(ui, 19, "RVM 모델", 103., self.view == 12) {
+            self.view = if self.view == 12 { self.workspace.design_view } else { 12 };
+        }
+        if action(ui, 17, "가져오기", 95., false) {
+            self.import_rvm();
+        }
+        if action(ui, 18, "내보내기", 95., self.rvm.export_open()) {
+            self.view = 12;
+            self.rvm.request_export();
+        }
+    }
 }
 pub fn file_action(ui: &mut Ui, id: usize, name: &str) -> bool {
     action(
@@ -355,6 +386,9 @@ impl Studio {
                 if self.view != 6 {
                     ui.checkbox(&mut self.grid, "프레임");
                     ui.checkbox(&mut self.water, "수선면");
+                    if self.view==0 && self.rvm.overlay.available(self.d) {
+                        ui.checkbox(&mut self.rvm.overlay.visible,"Hull 참조선");
+                    }
                 }
             } else if self.view == 11 {
                 if ui.button("배치 초기화").clicked() {
@@ -404,12 +438,27 @@ impl Studio {
             .exact_width(224.)
             .frame(Frame::new().fill(rgb(246, 249, 253)).inner_margin(12))
             .show(ctx, |ui| {
+                if self.view == 12 {
+                    ui.horizontal(|ui| {
+                        ui.strong(RichText::new("RVM 모델 트리").color(INK).size(15.));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("설계로 복귀").clicked() {
+                                self.view = self.workspace.design_view;
+                            }
+                        });
+                    });
+                    ui.add_space(5.);
+                    ui.separator();
+                    ui.add_space(5.);
+                    self.rvm.sidebar(ui);
+                    return;
+                }
                 ScrollArea::vertical().show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     for (section, ids) in [
                         ("1. 초기설계  /  INITIAL", &[0, 1, 2, 3, 5, 7][..]),
                         ("2. 선체·조립  /  HULL", &[6][..]),
-                        ("3. 의장·도면  /  OUTFIT", &[8, 12][..]),
+                        ("3. 의장·도면  /  OUTFIT", &[8][..]),
                         ("4. 계통·전장  /  E&I · P&ID", &[9][..]),
                         ("5. 통합·ERM  /  DATA", &[10, 11][..]),
                     ] {
@@ -452,7 +501,7 @@ impl Studio {
                             icon(
                                 p,
                                 r.left_center() + vec2(20., 0.),
-                                if i == 12 {17} else {i},
+                                i,
                                 if sel { BLUE } else { MUTED },
                             );
                             p.text(
@@ -503,10 +552,7 @@ impl Studio {
                     ui.add_space(8.);
                     ui.separator();
                     ui.add_space(6.);
-                    if self.view == 12 {
-                        self.rvm.sidebar(ui);
-                        return;
-                    }
+
                     ui.label(
                         RichText::new("  선종 프리셋  /  PRESET")
                             .size(11.5)

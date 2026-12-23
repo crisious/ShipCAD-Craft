@@ -13,6 +13,13 @@
     <textarea id="keys" aria-label="설계 값 입력" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
   </main>
   <input type="file" id="files" multiple hidden accept=".rev,.rvm">
+  <dialog id="resource" aria-labelledby="resource-title">
+    <h2 id="resource-title">RVM 리소스 추가</h2>
+    <p id="resource-text"></p>
+    <button id="hull">Hull · 선체 추가</button>
+    <button id="outfit">Outfit · 의장 추가</button>
+    <button id="cancel">취소</button>
+  </dialog>
   <section id="notice" role="status">
     <strong>ShipCAD.ai</strong>
     <span id="message">설계 화면을 여는 중입니다…</span>

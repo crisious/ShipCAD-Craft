@@ -43,8 +43,20 @@ pub struct Group {
     pub level: usize,
     pub count: usize,
     pub bounds: Bounds,
+    pub(super) direct: Bounds,
     pub material: u32,
+    pub offset: Point,
+    pub primitives: Vec<([u8; 4], Box<[u8]>)>,
     pub batches: std::ops::Range<usize>,
+}
+impl Group {
+    pub fn equipment_bounds(&self) -> Bounds {
+        if self.direct.lo[0].is_finite() {
+            self.direct
+        } else {
+            self.bounds
+        }
+    }
 }
 pub struct Face {
     pub group: usize,
@@ -61,6 +73,7 @@ pub struct Batch {
 }
 #[derive(Default)]
 pub struct Model {
+    pub(super) analysis: analysis::Analysis,
     pub batches: Vec<Batch>,
     pub groups: Vec<Group>,
     pub points: Vec<Point>,
@@ -188,6 +201,32 @@ impl<'a> Fields<'a> {
         )
     }
 }
+// Keep parametric primitive records for export. The display mesh alone loses
+// cylinder radii, facet normals, cutouts and the original transformation.
+struct Capture<'a> {
+    fields: Fields<'a>,
+    bytes: Vec<u8>,
+}
+impl Capture<'_> {
+    fn int(&mut self) -> Result<u32> {
+        let n = self.fields.int()?;
+        self.bytes.extend(n.to_be_bytes());
+        Ok(n)
+    }
+    fn float(&mut self) -> Result<f32> {
+        let x = self.fields.float()?;
+        self.bytes.extend(x.to_be_bytes());
+        Ok(x)
+    }
+    fn vector<const N: usize>(&mut self) -> Result<[f32; N]> {
+        let values = self.fields.vector::<N>()?;
+        for x in values {
+            self.bytes.extend(x.to_be_bytes());
+        }
+        Ok(values)
+    }
+}
+
 struct Parser {
     model: Model,
     group: usize,
@@ -245,7 +284,11 @@ impl Parser {
         self.group = p;
         Ok(())
     }
-    fn primitive(&mut self, tag: &str, mut f: Fields) -> Result<()> {
+    fn primitive(&mut self, tag: &str, fields: Fields) -> Result<()> {
+        let mut f = Capture {
+            fields,
+            bytes: Vec::with_capacity(116),
+        };
         f.int()?;
         let kind = f.int()? as usize;
         if !(1..=11).contains(&kind) {
@@ -278,6 +321,7 @@ impl Parser {
                     return Err(BAD);
                 }
                 model.groups[id].bounds.add(p);
+                model.groups[id].direct.add(p);
                 model.points.push(p);
             }
             model.faces.push(Face {
@@ -314,7 +358,11 @@ impl Parser {
             solid(kind, a, face)?;
         }
         if model.faces.len() > before {
-            model.groups[id].count += 1
+            model.groups[id].count += 1;
+            model.groups[id].primitives.push((
+                tag.as_bytes().try_into().map_err(|_| BAD)?,
+                f.bytes.into_boxed_slice(),
+            ));
         }
         Ok(())
     }
@@ -351,8 +399,9 @@ impl Parser {
                 "CNTB" => {
                     f.int()?;
                     let name = f.name()?;
-                    f.vector::<3>()?;
-                    self.begin(name, f.int()?)?
+                    let offset = f.vector::<3>()?;
+                    self.begin(name, f.int()?)?;
+                    self.model.groups[self.group].offset = offset;
                 }
                 "CNTE" => self.end()?,
                 "PRIM" | "INSU" | "OBST" => self.primitive(tag, f)?,
@@ -392,7 +441,14 @@ impl Parser {
                         args.extend(row.split_whitespace().take(4));
                     }
                     let mat = args[3].parse().map_err(|_| BAD)?;
-                    self.begin(name.to_owned(), mat)?
+                    self.begin(name.to_owned(), mat)?;
+                    self.model.groups[self.group].offset = std::array::from_fn(|i| {
+                        args[i]
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|v| v.is_finite())
+                            .unwrap_or(0.)
+                    });
                 }
                 "CNTE" => self.end()?,
                 "PRIM" | "INSU" | "OBST" => {
@@ -434,6 +490,7 @@ pub fn parse(bytes: &[u8]) -> Result<Model> {
     }
     p.model.groups[0].end = p.model.groups.len();
     p.model.index();
+    p.model.analysis = analysis::Analysis::scan(&p.model);
     Ok(p.model)
 }
 

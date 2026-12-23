@@ -9,3 +9,11 @@ strong { color:#64d7ff; white-space:nowrap }
 button,label { cursor:pointer; border:none; background:#1a67d1; border-radius:4px; color:white; padding:7px 12px; white-space:nowrap }
 #dismiss { background:#28415e }
 @media (max-width:940px),(max-height:640px) { canvas { touch-action:pan-x pan-y } }
+
+#resource { border:1px solid #d3dfea; border-radius:10px; padding:24px; color:#112236; box-shadow:0 10px 40px #0b223437 }
+#resource::backdrop { background:#10243944 }
+#resource h2 { margin:0; font-size:18px }
+#resource p { margin:12px 0 20px }
+#resource button { font-size:14px; padding:10px 14px }
+#outfit { background:#007d70 }
+#cancel { background:#eaf0f8; color:#112236 }

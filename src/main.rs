@@ -310,16 +310,51 @@ impl Studio {
         }
         let mut args = std::env::args_os().skip(1);
         while let Some(arg) = args.next() {
-            if arg != "--rvm" { continue; }
+            let role = match arg.to_str() {
+                Some("--rvm" | "--hull-rvm") => rvm::Role::Hull,
+                Some("--outfit-rvm") => rvm::Role::Outfit,
+                _ => continue,
+            };
             let Some(path) = args.next() else { break };
             if studio.shot.is_some() {
-                studio.msg = studio.rvm.load_for_capture(path.into());
+                studio.msg = studio.rvm.load_for_capture(path.into(), role);
             } else {
-                studio.rvm.load(path.into(), ctx);
+                studio.rvm.load(path.into(), role, ctx);
             }
             studio.view = 12;
         }
+        if studio.shot.is_some() && std::env::args_os().any(|a| a == "--rvm-review") {
+            studio.rvm.open_review();
+        }
+        if studio.shot.is_some() && std::env::args_os().any(|a| a == "--rvm-export-dialog") {
+            studio.rvm.request_export();
+        }
         studio
+    }
+    fn apply_resource(&mut self, input: rvm::Design) {
+        match input {
+            rvm::Design::Hull(overlay, size, draft) => {
+                self.prev = self.d;
+                self.old_layout = self.layout;
+                self.d[..3].copy_from_slice(&size);
+                self.d[3] = draft;
+                self.rvm.overlay = overlay;
+                self.preset = None;
+                self.empirical.active_id = None;
+                self.proposal = None;
+                self.pending = None;
+                self.plans.clear();
+                self.view = 0;
+                self.msg = "Hull 치수 적용 · 녹색은 RVM 참조선".into();
+            }
+            rvm::Design::Outfit(plan, append) => {
+                let count = plan.len();
+                self.fit.import_equipment(plan, append);
+                self.view = 8;
+                self.msg = format!("Outfit 장비 {count}개 적용 · 연결 순서 확인");
+            }
+        }
+        self.ai_summary.clear();
     }
     fn apply_preset(&mut self, index: usize) {
         let p = PRESETS[index];
@@ -593,6 +628,9 @@ impl Studio {
                 ));
             }
         }
+        if self.view == 0 {
+            self.rvm.overlay.draw(&p, d, project);
+        }
         let o = r.left_bottom() + vec2(66., -61.);
         for (v, c, t) in [
             (vec2(cy, -sy * sp), rgb(253, 119, 107), "X"),
@@ -816,29 +854,30 @@ impl Studio {
             });
         }
         let path = self.data_dir.join("design.csv");
+        if self.view != 12 {
+            self.workspace.design_view = self.view;
+        }
         self.review_window(ctx);
-        for path in ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f|f.path.clone()).collect::<Vec<_>>()) {
-            self.rvm.load(path, ctx);
+        let dropped = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f|f.path.clone()).collect::<Vec<_>>());
+        if !dropped.is_empty() {
+            self.rvm.request_import(dropped);
             self.view = 12;
         }
         if let Some(status) = self.rvm.poll(ctx) {
             self.msg = status;
         }
         if ctx.input(|i|i.modifiers.command && i.key_pressed(Key::I)) {
-            self.import_rvm(ctx);
+            self.import_rvm();
         }
-        if let Some(size) = self.rvm.confirm_size(ctx, self.d[3]) {
-            self.prev = self.d;
-            self.old_layout = self.layout;
-            self.d[..3].copy_from_slice(&size);
-            self.preset = None;
-            self.empirical.active_id = None;
-            self.proposal = None;
-            self.pending = None;
-            self.plans.clear();
-            self.ai_summary.clear();
-            self.view = 0;
-            self.msg = "RVM 외곽 치수 적용".into();
+        if ctx.input(|i|i.modifiers.command && i.key_pressed(Key::E)) {
+            self.view = 12;
+            self.rvm.request_export();
+        }
+        if let Some(status) = self.rvm.export_dialog(ctx) {
+            self.msg = status;
+        }
+        if let Some(input) = self.rvm.dialogs(ctx, self.d, self.fit.items.len()) {
+            self.apply_resource(input);
         }
         let mut input = None;
         ctx.input(|i| {
@@ -903,9 +942,7 @@ impl Studio {
                         std::mem::swap(&mut self.layout, &mut self.old_layout);
                         std::mem::swap(&mut self.d, &mut self.prev);
                     }
-                    if ui.available_width() >= 476. && workspace::import_action(ui, self.view == 12, self.rvm.has_files()) {
-                        self.import_rvm(ctx);
-                    }
+                    self.rvm_menu(ui);
                     self.actions(ui);
                 });
             });
@@ -962,7 +999,7 @@ impl Studio {
         }
         let d = self.d;
         if self.view == 12 {
-            self.rvm.footer(ctx, d);
+            self.rvm.footer(ctx);
         } else {
             self.metrics(ctx, mass(d));
         }

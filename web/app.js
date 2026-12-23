@@ -125,11 +125,47 @@ function request(evt){
   scheduled=true;
   requestAnimationFrame(frame);
 }
-function pick(){
+const resource=$('resource');
+let pendingDrop=[], pickerRole;
+function chooseResource(dropped=[]){
+  if(!active || resource.open)return;
+  pendingDrop=dropped;
+  $('resource-text').textContent=(dropped.length ? '파일 '+dropped.length+'개' : '추가할 파일')+'의 설계 용도를 선택하세요.';
+  resource.showModal();
+}
+$('cancel').onclick=()=>{pendingDrop=[];resource.close();};
+resource.oncancel=()=>{pendingDrop=[];};
+for(const role of ['Hull','Outfit']){
+  $(role.toLowerCase()).onclick=()=>{
+    resource.close();
+    if(pendingDrop.length){upload(pendingDrop,role);pendingDrop=[];}
+    else pick(role);
+  };
+}
+function pick(role){
+  if(!role){chooseResource();return;}
+  pickerRole=role;
   if(navigator.userActivation?.isActive) {
     try { files.showPicker(); return; } catch {}
   }
-  notice('서버에서 처리할 RVM 또는 REV 파일을 고르세요.','pick');
+  notice(role+' · RVM 또는 REV 파일을 고르세요.','pick');
+}
+async function downloadRvm(){
+  let url;
+  try {
+    const response=await post('rvm/export');
+    url=URL.createObjectURL(await response.blob());
+    const a=document.createElement('a');
+    a.download='ShipCAD.rvm';
+    a.href=url;
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }catch{
+    notice('다운로드에 실패했습니다. 내보내기를 다시 시도해 주세요.','dismiss');
+  }finally{
+    if(url)setTimeout(()=>URL.revokeObjectURL(url),60000);
+  }
 }
 async function frame(){
   scheduled=false;
@@ -152,7 +188,8 @@ async function frame(){
       textFocus=meta.ime;
       if (document.hasFocus()) (textFocus?keys:canvas).focus({preventScroll:true});
     }
-    if(meta.pick) pick();
+    if(meta.pick) pick(meta.role);
+    if(meta.download) await downloadRvm();
     if(meta.copy) {
       try { await navigator.clipboard.writeText(meta.copy); }
       catch { prompt('아래 내용을 복사하세요.',meta.copy); }
@@ -190,15 +227,15 @@ window.onresize=()=>request();
 window.onblur=()=>{modifiers=0;request({t:'focus',down:false});};
 window.onfocus=()=>request({t:'focus',down:true});
 for(const type of ['keydown','keyup']) addEventListener(type,e=>{
-  if (e.isComposing || e.key==='Process') return;
+  if (resource.open || e.isComposing || e.key==='Process') return;
   const down=type==='keydown';
   modifiers=mods(e);
   if((e.ctrlKey||e.metaKey) && ['v','c','x'].includes(e.key.toLowerCase()))return;
   if((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==='i'){
-    e.preventDefault(); if(down) pick(); return;
+    e.preventDefault(); if(down) chooseResource(); return;
   }
   request({t:'key',key:e.key,down,repeat:e.repeat,m:modifiers});
-  if(e.key==='Tab'||e.key==='Enter'||((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a'))e.preventDefault();
+  if(e.key==='Tab'||e.key==='Enter'||((e.ctrlKey||e.metaKey)&&['a','e'].includes(e.key.toLowerCase())))e.preventDefault();
   if(down && e.key.length===1 && !e.ctrlKey && !e.metaKey && document.activeElement!==keys)request({t:'text',text:e.key});
 });
 keys.oninput=e=>{
@@ -210,15 +247,15 @@ keys.oncompositionend=()=>{if(keys.value)request({t:'text',text:keys.value});key
 addEventListener('paste',e=>{e.preventDefault();request({t:'paste',text:e.clipboardData.getData('text/plain')});});
 for(const t of ['copy','cut'])addEventListener(t,e=>{e.preventDefault();request({t});});
 let uploading=Promise.resolve();
-function upload(selected) {
+function upload(selected,role) {
   uploading=uploading.then(async()=>{
     const errors=[];
     for(const f of selected) {
       if(!/\.(rvm|rev)$/i.test(f.name)||f.size>256*1024*1024){errors.push(f.name);continue;}
-      notice('파일을 서버에서 읽고 있습니다 · '+f.name);
+      notice(role+' 리소스 분석 중 · '+f.name);
       try {
         const name=btoa(String.fromCharCode(...new TextEncoder().encode(f.name)));
-        const result=await (await post('rvm',f,{'X-Filename':name})).json();
+        const result=await (await post('rvm',f,{'X-Filename':name,'X-Resource':role})).json();
         if(result.status.includes('실패'))errors.push(f.name);
         request();
       }catch{errors.push(f.name);}
@@ -226,9 +263,9 @@ function upload(selected) {
     if(errors.length)notice('가져오지 못한 파일 · '+errors.join(', '),'dismiss');else notice();
   });
 }
-files.onchange=()=>{upload(Array.from(files.files));files.value='';};
+files.onchange=()=>{upload(Array.from(files.files),pickerRole);files.value='';};
 window.ondragover=e=>e.preventDefault();
-window.ondrop=e=>{e.preventDefault();if(active)upload(Array.from(e.dataTransfer.files));};
+window.ondrop=e=>{e.preventDefault();if(active&&e.dataTransfer.files.length)chooseResource(Array.from(e.dataTransfer.files));};
 canvas.onwebglcontextlost=()=>fail(Error('그래픽 연결이 끊겼습니다.'));
 window.onpagehide=e=>{
   if(session && !e.persisted)fetch('api/close',{method:'POST',headers:{'X-ShipCAD':session},keepalive:true}).catch(()=>{});

@@ -189,6 +189,11 @@ async fn upload(
     bytes: Bytes,
 ) -> Result<Json<Value>> {
     let session = s.lookup(&headers)?;
+    let role = match headers.get("x-resource").map(|v| v.as_bytes()) {
+        Some(b"Outfit") => crate::rvm::Role::Outfit,
+        Some(b"Hull") => crate::rvm::Role::Hull,
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
     let name = headers
         .get("x-filename")
         .and_then(|h| STANDARD.decode(h).ok())
@@ -205,13 +210,34 @@ async fn upload(
         let mut session = session.lock().unwrap();
         session.last = Instant::now();
         session.app.view = 12;
-        let status = session.app.rvm.web_upload(name, &bytes);
+        let status = session.app.rvm.web_upload(name, &bytes, role);
         session.app.msg = status.clone();
         status
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(json!({"status":status})))
+}
+async fn download(State(s): State<StateRef>, headers: HeaderMap) -> Result<Response> {
+    let session = s.lookup(&headers)?;
+    let data = session
+        .lock()
+        .unwrap()
+        .app
+        .rvm
+        .take_download()
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=ShipCAD.rvm",
+            ),
+        ],
+        data,
+    )
+        .into_response())
 }
 fn routes(server: StateRef) -> Router {
     Router::new()
@@ -241,6 +267,7 @@ fn routes(server: StateRef) -> Router {
         .route("/api/start", post(start))
         .route("/api/frame", post(draw))
         .route("/api/rvm", post(upload).layer(DefaultBodyLimit::max(LIMIT)))
+        .route("/api/rvm/export", post(download))
         .route("/api/close", post(close))
         .layer(middleware::from_fn_with_state(server.clone(), guard))
         .with_state(server)

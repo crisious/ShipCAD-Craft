@@ -3,7 +3,7 @@ use model::parse;
 
 fn single(model: Model) -> Scene {
     let mut scene = Scene::default();
-    scene.add("test.rvm".into(), model).unwrap();
+    scene.add("test.rvm".into(), Role::Hull, model).unwrap();
     scene
 }
 
@@ -19,7 +19,7 @@ fn record(bytes: &mut Vec<u8>, tag: &str, fields: &[u32]) {
     }
 }
 
-fn sample() -> Vec<u8> {
+pub(super) fn sample() -> Vec<u8> {
     let mut b = vec![];
     record(&mut b, "HEAD", &[2, 0, 0, 0, 0, 0]);
     record(&mut b, "MODL", &[1, 0, 0]);
@@ -133,8 +133,8 @@ fn pick_and_cutout() {
 fn failed_import_keeps_last_model() {
     let ctx = Context::default();
     let mut viewer = Viewer::default();
-    viewer.finish_import("good.rvm".into(), parse(&sample()));
-    viewer.queue.push_back("broken.rvm".into());
+    viewer.finish_import("good.rvm".into(), Role::Hull, parse(&sample()));
+    viewer.queue.push_back(("broken.rvm".into(), Role::Hull));
     let (tx, rx) = mpsc::channel();
     viewer.pending = Some(rx);
     tx.send(Err("invalid")).unwrap();
@@ -345,11 +345,15 @@ fn shifted(x: f32, z: f32) -> Vec<u8> {
 #[test]
 fn add_hide_remove_and_pick_different_files() {
     let mut viewer = Viewer::default();
-    viewer.finish_import("aft/section.rvm".into(), parse(&sample()));
+    viewer.finish_import("aft/section.rvm".into(), Role::Hull, parse(&sample()));
     let first = viewer.scene.files[0].model.clone();
     viewer.camera.focus = 3;
     viewer.camera.selected = Some(3);
-    viewer.finish_import("bow/section.rvm".into(), parse(&shifted(22., 30.)));
+    viewer.finish_import(
+        "bow/section.rvm".into(),
+        Role::Hull,
+        parse(&shifted(22., 30.)),
+    );
     assert_eq!(viewer.camera.focus, 0);
     assert!(viewer.camera.selected.is_none());
     assert!(Arc::ptr_eq(&first, &viewer.scene.files[0].model));
@@ -390,8 +394,8 @@ fn add_hide_remove_and_pick_different_files() {
 fn depth_across_files_is_independent_of_import_order() {
     let ctx = Context::default();
     let mut viewer = Viewer::default();
-    viewer.finish_import("upper.rvm".into(), parse(&shifted(10., 40.)));
-    viewer.finish_import("lower.rvm".into(), parse(&sample()));
+    viewer.finish_import("upper.rvm".into(), Role::Hull, parse(&shifted(10., 40.)));
+    viewer.finish_import("lower.rvm".into(), Role::Hull, parse(&sample()));
     let cam = Camera {
         pitch: PI / 2.,
         yaw: 0.,
@@ -419,7 +423,11 @@ fn queued_import_preserves_good_files_after_error_and_duplicate() {
     std::fs::write(&b, shifted(22., 30.)).unwrap();
     std::fs::write(&broken, b"bad").unwrap();
     for path in [&a, &broken, &a, &b] {
-        viewer.load(path.clone(), &ctx);
+        viewer.load(
+            path.clone(),
+            if path == &b { Role::Outfit } else { Role::Hull },
+            &ctx,
+        );
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
     while viewer.pending.is_some() {
@@ -430,10 +438,30 @@ fn queued_import_preserves_good_files_after_error_and_duplicate() {
     assert_eq!(viewer.scene.root.count, 2);
     assert_eq!(viewer.scene.files[0].path, a);
     assert_eq!(viewer.scene.files[1].path, b);
+    assert_eq!(viewer.scene.files[1].role, Role::Outfit);
+    assert_eq!(viewer.scene.files[0].role, Role::Hull);
     assert!(viewer.error.contains("bad.rvm") && viewer.error.contains("이미 열린"));
     assert!(viewer.queue.is_empty());
     for file in [a, b, broken] {
         std::fs::remove_file(file).unwrap();
     }
     std::fs::remove_dir(folder).unwrap();
+}
+
+#[test]
+fn folded_branch_remains_searchable_and_restores_on_clear() {
+    let mut viewer = Viewer::default();
+    viewer.finish_import("assembly.rvm".into(), Role::Hull, parse(&sample()));
+    assert_eq!(viewer.rows, vec![1, 2, 3]);
+    viewer.collapsed.insert(2);
+    viewer.refresh_rows();
+    assert_eq!(viewer.rows, vec![1, 2]);
+    viewer.query = "box".to_owned();
+    viewer.refresh_rows();
+    assert_eq!(viewer.rows, vec![3]);
+    viewer.query.clear();
+    viewer.refresh_rows();
+    assert_eq!(viewer.rows, vec![1, 2]);
+    viewer.change_file(0, true);
+    assert!(viewer.rows.is_empty() && viewer.collapsed.is_empty());
 }

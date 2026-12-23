@@ -33,7 +33,7 @@ pub struct Fit {
     moving: Option<usize>,
 }
 pub(super) fn valid(a: &Plan) -> bool {
-    (2..=24).contains(&a.len())
+    (1..=24).contains(&a.len())
         && a.iter().all(|[k, x, y]| {
             k.fract() == 0.
                 && (0.0..=3.).contains(k)
@@ -57,6 +57,17 @@ pub(super) fn tag(i: usize, a: [f32; 3]) -> String {
     format!("{}-{:03}", TAG[a[0] as usize], 101 + i)
 }
 impl Fit {
+    pub fn import_equipment(&mut self, plan: Plan, append: bool) {
+        if !append { self.items.clear(); }
+        self.active = self.items.len();
+        self.items.extend(plan);
+        self.mode = 0;
+        self.moving = None;
+        self.zoom = 0.;
+        self.pending = None;
+        self.proposal = None;
+        self.msg.clear();
+    }
     pub fn save(&self, path: &Path) -> bool {
         std::fs::write(
             path.with_extension("fit.json"),
@@ -148,7 +159,7 @@ ui.add(Slider::new(&mut a[1],6.0..=94.).text("X %"));
 ui.add(Slider::new(&mut a[2],10.0..=90.).text("Y %"));
 ui.horizontal_wrapped(|ui|{for(k,t)in TYPES.iter().enumerate(){if ui.add_enabled(self.items.len()<24,Button::new(format!("+{t}"))).clicked(){self.active=self.items.len();self.items.push([k as f32,50.,50.]);}}});
 ui.horizontal(|ui|{if ui.add_enabled(i>0,Button::new("순서 올림")).clicked(){self.items.swap(i,i-1);self.active=i-1;}
-if ui.add_enabled(self.items.len()>2,Button::new("삭제")).clicked(){self.items.remove(i);self.active=0;}});
+if ui.add_enabled(self.items.len()>1,Button::new("삭제")).clicked(){self.items.remove(i);self.active=0;}});
 ui.separator();ui.strong("AI 의장 자동 설계");
 ui.add(TextEdit::multiline(&mut self.brief).desired_rows(2).hint_text("예: 펌프 3대, 탱크는 우측"));
 ui.add(TextEdit::singleline(key).password(true).hint_text("OpenAI API 키"));
